@@ -303,4 +303,69 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["View credit note"].waitForExistence(timeout:5))
         snap("Refunded")
     }
+
+    @MainActor func testDurationBooking() throws {
+        let app=XCUIApplication()
+        app.launchArguments=["-HafiUITest","-HafiSeedTest"]
+        app.launch()
+        func snap(_ name:String){
+            let a=XCTAttachment(screenshot:app.screenshot())
+            a.name=name;a.lifetime = .keepAlways;add(a)
+        }
+        let tabs=app.tabBars.firstMatch.buttons
+        XCTAssertTrue(tabs["Shop"].waitForExistence(timeout:8))
+        tabs["Shop"].tap()
+        app.segmentedControls.buttons["Buyer"].tap()
+        let search=app.textFields["Search shops or services"]
+        if !search.isHittable {app.swipeUp()}
+        search.tap();search.typeText("Equipment\n")
+        let item=app.buttons.containing(NSPredicate(format:"label CONTAINS 'Equipment rental'")).firstMatch
+        if !item.isHittable {app.swipeUp()}
+        item.tap()
+        let three=app.buttons.containing(NSPredicate(format:"label CONTAINS '3 days'")).firstMatch
+        XCTAssertTrue(three.waitForExistence(timeout:5))
+        three.tap()
+        snap("DurationOptions")
+        app.buttons["Book a slot"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Total · 88 500 FBu"].firstMatch.waitForExistence(timeout:5))
+        snap("DurationSummary")
+        let address=app.textFields["Service address"].firstMatch
+        address.tap();address.typeText("Kinama")
+        app.swipeUp()
+        app.buttons["Continue to payment"].tap()
+        app.buttons["Approve payment"].tap()
+        XCTAssertTrue(app.buttons["View order details"].waitForExistence(timeout:6))
+        app.buttons["View order details"].tap()
+        snap("DurationOrder")
+        app.buttons["View invoice"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Preview PDF"].firstMatch.waitForExistence(timeout:4))
+        app.buttons["Preview PDF"].tap()
+        XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout:4))
+        snap("DurationPDF")
+    }
+
+    @MainActor func testDurationEditor() throws {
+        let app=XCUIApplication()
+        app.launchArguments=["-HafiUITest","-HafiSeedTest"]
+        app.launch()
+        let tabs=app.tabBars.firstMatch.buttons
+        XCTAssertTrue(tabs["Shop"].waitForExistence(timeout:8))
+        tabs["Shop"].tap()
+        app.swipeUp()
+        app.buttons.containing(NSPredicate(format:"label CONTAINS 'Socket installation' AND NOT label BEGINSWITH 'Manage'")).firstMatch.tap()
+        let edit=app.buttons.containing(NSPredicate(format:"label CONTAINS 'Per hour'")).firstMatch
+        if !edit.isHittable {app.swipeUp()}
+        XCTAssertTrue(edit.waitForExistence(timeout:4))
+        let shot=XCTAttachment(screenshot:app.screenshot())
+        shot.name="ProviderRates";shot.lifetime = .keepAlways;add(shot)
+        edit.tap()
+        XCTAssertTrue(app.navigationBars["Duration price"].waitForExistence(timeout:4))
+        let a=XCTAttachment(screenshot:app.screenshot())
+        a.name="DurationEditor";a.lifetime = .keepAlways;add(a)
+        app.switches["rate-enabled"].firstMatch.tap()
+        app.buttons["Save"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Listing"].waitForExistence(timeout:4))
+        app.buttons["Save"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Shop"].waitForExistence(timeout:4))
+    }
 }

@@ -131,7 +131,9 @@ struct OrderSheet:View {
                     .keyboardType(b.action.hasSuffix("Fee") ? .numberPad:.default)
             }
         case "quantity":
-            Stepper("\(b.title) × \(b.detail)",onIncrement:{perform("o.more",b.index)},onDecrement:{perform("o.less",b.index)})
+            if b.action=="o.units" {
+                Stepper(b.title+" "+b.detail,onIncrement:{perform("o.units",1)},onDecrement:{perform("o.units",-1)})
+            }else {Stepper("\(b.title) × \(b.detail)",onIncrement:{perform("o.more",b.index)},onDecrement:{perform("o.less",b.index)})}
         case "tools":Pictures(photos:$flow.photos)
         case "photos":
             if b.action.isEmpty,let order=flow.order(market){

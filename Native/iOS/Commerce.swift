@@ -6,6 +6,7 @@ private func bif(_ amount:Int)->String {Desk().money(amount)}
 
 struct WorkCalendar:View {
     let provider: Provider
+    var busy:[Range<Int>]=[]
     @State private var month=Days.start(Days.today)
     private var grid:[GridItem]{Array(repeating:GridItem(.flexible(),spacing:3),count:7)}
     var body:some View {
@@ -20,15 +21,17 @@ struct WorkCalendar:View {
                 ForEach(Days.names,id:\.self){Text($0).font(.caption2).foregroundStyle(.secondary)}
                 ForEach(0..<Days.weekday(month),id:\.self){_ in Color.clear.frame(height:30)}
                 ForEach(month..<Days.start(month,1),id:\.self){date in
-                    let open=provider.open(date)
+                    let status=BookingCalendar.dayState(date,busy)
+                    let open=provider.open(date) && status != 2
                     Text(String(date-month+1)).font(.subheadline.monospacedDigit())
                         .foregroundStyle(open ? Color.hafi:Color.secondary)
                         .frame(width:31,height:31)
-                        .background(open ? Color.hafi.opacity(0.16):.clear,in:Circle())
+                        .background(status==2 ? Color.secondary.opacity(0.18):status==1 ? Color.orange.opacity(0.25):open ? Color.hafi.opacity(0.16):.clear,in:Circle())
                         .overlay {if date==Days.today {Circle().stroke(Color.hafi,lineWidth:1.6)}}
-                        .accessibilityLabel(Days.text(date)+(open ? ", available":", closed"))
+                        .accessibilityLabel(Days.text(date)+(status==2 ? ", booked":status==1 ? ", partly booked":open ? ", available":", closed"))
                 }
             }
+            if !busy.isEmpty {Text("Orange · Partly booked     Gray fill · Fully booked").font(.caption).foregroundStyle(.secondary)}
             HStack {
                 Label("Working days",systemImage:"circle.fill").foregroundStyle(Color.hafi)
                 Spacer()
@@ -56,7 +59,7 @@ struct ProfileEditor:View {
                 }
             }
             BillingSettings(market:$market)
-            Section("Availability"){WorkCalendar(provider:market.shop)}
+            Section("Availability"){WorkCalendar(provider:market.shop,busy:market.blockedHours(market.current))}
             Section {
                 ForEach(0..<7,id:\.self){day in
                     Toggle(["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"][day],isOn:Binding(get:{market.shop.days.contains(day)},set:{value in
@@ -72,6 +75,7 @@ struct ShopHome:View {
     @Binding var market:Market
     @Binding var buyer:Bool
     let reply:(Int)->Void
+    @State private var filter=RateFilter()
     @State private var query=""
     @State private var editor:Listing?
     @State private var removing:Listing?
@@ -85,10 +89,10 @@ struct ShopHome:View {
         .toolbar {
             if !buyer {ToolbarItem(placement:.topBarTrailing){Button {editor=Listing()} label:{Label("Add listing",systemImage:"plus")}}}
         }
-        .sheet(item:$editor){ item in ListingEditor(listing:item,provider:market.shop,onSave:{guard market.canSave($0) else{return false};market.save($0);return true}) }
+        .sheet(item:$editor){ item in ListingEditor(listing:item,provider:market.shop,busy:market.blockedHours(market.current),onSave:{guard market.canSave($0) else{return false};market.save($0);return true}) }
         .sheet(item:$viewing){ item in
             if let pair=market.visible.first(where:{$0.1.id==item.id}){
-                NavigationStack {ListingDetail(market:$market,item:item,seller:pair.0)}
+                NavigationStack {ListingDetail(market:$market,item:item,seller:pair.0,pricing:item.cheapest(filter)?.id)}
             }
         }
         .confirmationDialog("Remove this listing?",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),titleVisibility:.visible,presenting:removing){item in
@@ -100,7 +104,7 @@ struct ShopHome:View {
             NavigationLink {ProfileEditor(market:$market)} label:{
                 Label {VStack(alignment:.leading){Text(market.shop.name).font(.headline);Text(market.shop.area+" · Edit profile").font(.caption).foregroundStyle(.secondary)}} icon:{Image(systemName:"storefront.fill")}
             }
-            DisclosureGroup("Working calendar"){WorkCalendar(provider:market.shop)}
+            DisclosureGroup("Working calendar"){WorkCalendar(provider:market.shop,busy:market.blockedHours(market.current))}
             NavigationLink {ShopReviews(market:$market,seller:market.current)} label:{Label("Shop reviews",systemImage:"star")}
             OrderLink(market:$market,title:"Order management",icon:"shippingbox",route:"seller")
             OrderLink(market:$market,title:"Delivery jobs",icon:"bicycle",route:"rider")
@@ -116,7 +120,7 @@ struct ShopHome:View {
                         VStack(alignment:.leading,spacing:5) {
                             Text(item.name).font(.headline)
                             Text(item.summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-                            Text(bif(item.total)+" · "+item.status).font(.caption).foregroundStyle(item.enabled && item.available ? Color.hafi:.secondary)
+                            Text(item.priceLabel()+" · "+item.status).font(.caption).foregroundStyle(item.enabled && item.available ? Color.hafi:.secondary)
                         }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                     Menu {
@@ -143,7 +147,8 @@ struct ShopHome:View {
         }
         Section("Services & goods") {
             TextField("Search shops or services",text:$query).submitLabel(.search)
-            ForEach(market.search(query).map{$0.1}){item in
+            DurationFilter(filter:$filter)
+            ForEach(market.search(query,filter:filter).map{$0.1}){item in
                 if let i=market.visible.first(where:{$0.1.id==item.id})?.0 {
                     Button {viewing=item} label:{
                         HStack(spacing:13) {
@@ -151,7 +156,7 @@ struct ShopHome:View {
                             VStack(alignment:.leading,spacing:4) {
                                 Text(item.name).font(.headline)
                                 Text(market.members[i].profile.name+" · "+market.members[i].profile.area+" · "+market.reputation(i)).font(.caption).foregroundStyle(.secondary)
-                                Text(item.available ? bif(item.total):"Unavailable").font(.subheadline.weight(.medium)).foregroundStyle(Color.hafi)
+                                Text(item.bookable ? item.priceLabel(filter):"Unavailable").font(.subheadline.weight(.medium)).foregroundStyle(Color.hafi)
                             }
                             Spacer()
                             Image(systemName:"chevron.right").foregroundStyle(.tertiary)
@@ -166,11 +171,13 @@ struct ListingEditor:View {
     @Environment(\.dismiss) private var dismiss
     @State var listing:Listing
     let provider:Provider
+    let busy:[Range<Int>]
     let onSave:(Listing)->Bool
     @State private var price=""
     @State private var rate=""
     @State private var discount=""
     @State private var inventory=""
+    @State private var editingRate:RateDraft?
     @State private var invalid=false
     var body:some View {
         NavigationStack {
@@ -187,7 +194,8 @@ struct ListingEditor:View {
                     TextField("Short description",text:$listing.summary).accessibilityIdentifier("listingSummary")
                     TextField("Description",text:$listing.details,axis:.vertical).lineLimit(3...8).accessibilityIdentifier("listingDetails")
                 }
-                Section {
+                if listing.service {DurationEditor(item:$listing,defaultRate:Listing.parseRate(rate) ?? 0,editing:$editingRate)}
+                if !listing.timed {Section {
                     HStack {Text("Price · BIF");Spacer();TextField("Price",text:$price).multilineTextAlignment(.trailing).keyboardType(.numberPad)}
                     TextField("Unit (e.g. hour, bag)",text:Binding(get:{listing.unit ?? ""},set:{listing.unit=$0}))
                     HStack {Text("Discount per unit · FBu");Spacer();TextField("Discount",text:$discount).multilineTextAlignment(.trailing).keyboardType(.numberPad)}
@@ -196,14 +204,15 @@ struct ListingEditor:View {
                         let net=max(0,p-max(0,Int(discount) ?? 0))
                         LabeledContent("Including tax",value:bif(net+TaxConfig.tax(net,tax)))
                     }
-                } header:{Text("Pricing")} footer:{Text("Enter the price before tax and a rate from 0 to 100%.")}
+                } header:{Text("Pricing")} footer:{Text("Enter the price before tax and a rate from 0 to 100%.")}}
                 Section {
                     if !listing.service {TextField("Units in stock",text:$inventory).keyboardType(.numberPad)}
                     Toggle("Available",isOn:$listing.available)
                     Toggle("Listing enabled",isOn:$listing.enabled)
                 } footer:{Text("Disabled listings are hidden. Unavailable items remain visible.")}
-                DisclosureGroup("Working calendar"){WorkCalendar(provider:provider)}
+                DisclosureGroup("Working calendar"){WorkCalendar(provider:provider,busy:busy)}
             }.alert("Check this listing",isPresented:$invalid){Button("OK",role:.cancel){}} message:{Text("Check required fields, pricing and stock. Keep the listing type and reserved units for open orders.")}
+            .sheet(item:$editingRate){draft in RateEditor(listing:$listing,draft:draft)}
             .navigationTitle("Listing").navigationBarTitleDisplayMode(.inline)
             .onAppear{inventory=String(listing.remaining);price=String(listing.price);discount=String(listing.discount ?? 0);rate=listing.name.isEmpty && provider.billing.qualified ? String(Double(TaxConfig.defaultVAT)/100):listing.percent}
             .toolbar {
@@ -215,6 +224,7 @@ struct ListingEditor:View {
                         listing.stock=count
                     }
                     listing.price=Int(price) ?? -1; listing.rate=Listing.parseRate(rate) ?? -1
+                    listing.syncBasePrice()
                     if listing.valid && onSave(listing) {dismiss()}else{invalid=true}
                 }}
             }
@@ -227,6 +237,7 @@ struct ListingDetail:View {
     let seller:Int
     @Environment(\.dismiss) private var dismiss
     @State private var orderRoute:OrderRoute?
+    @State var pricing:String?=nil
     var body:some View {
         let shop=market.members[seller].profile
         List {
@@ -235,27 +246,29 @@ struct ListingDetail:View {
                     if let photo=item.photo {Thumbnail(p:photo)}
                     Text(item.name).font(.title2.bold())
                     Text(item.summary).font(.headline)
-                    Text(item.details).font(.subheadline).foregroundStyle(.secondary)
+                    if item.details != item.summary {Text(item.details).font(.subheadline).foregroundStyle(.secondary)}
                 }.padding(.vertical,3)
-                VStack(alignment:.leading,spacing:5) {
+                if !item.timed {VStack(alignment:.leading,spacing:5) {
                     LabeledContent("Total",value:bif(item.total)).bold()
                     if let discount=item.discount,discount>0 {Text("Discount · "+bif(discount)).font(.subheadline)}
                     Text(bif(item.net)+" + "+bif(item.tax)+" tax ("+item.percent+"%)").font(.subheadline).foregroundStyle(.secondary)
                 }
-            }
+            }}
+            if item.timed {DurationChoices(item:item,selected:$pricing)}
             Section(shop.name+" · "+shop.area){
                 SaveShop(market:$market,seller:seller)
                 NavigationLink {ShopReviews(market:$market,seller:seller)} label:{Text(market.reputation(seller))}
                 Text("Service · "+market.stars(seller,item:item.id).label).font(.caption)
-                WorkCalendar(provider:shop)
+                WorkCalendar(provider:shop,busy:market.blockedHours(seller))
             }
         }.navigationTitle(item.kind).navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge:.bottom) {
-            let available=item.available && (item.service ? !shop.days.isEmpty:item.remaining>0)
+            let available=item.bookable && (item.service ? !shop.days.isEmpty:item.remaining>0)
             if seller==market.current {Text("Your listing · Edit in Shop owner").padding()} else {
                 PrimaryAction(title:available ? (item.service ? "Book a slot":"Add to cart"):"Unavailable",icon:item.service ? "calendar":"cart"){
                     var flow=OrderFlow()
                     flow.product(&market,seller,item)
+                    if let i=item.activeRates.firstIndex(where:{$0.id==pricing}){flow.update(&market,"o.option",i)}
                     orderRoute=OrderRoute(flow)
                 }.disabled(!available).padding(.horizontal,20).padding(.vertical,8).background(.regularMaterial)
             }

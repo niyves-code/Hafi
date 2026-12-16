@@ -95,7 +95,7 @@ struct ShopReviews:View {
                     }.font(.caption)
                 }
                 SaveShop(market:$market,seller:seller)
-                DisclosureGroup("Working calendar"){WorkCalendar(provider:p)}
+                DisclosureGroup("Working calendar"){WorkCalendar(provider:p,busy:market.blockedHours(seller))}
             }
             ForEach(market.records.filter{$0.seller==seller && $0.review != nil}){r in
                 reviewSection(r)

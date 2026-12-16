@@ -298,7 +298,7 @@ struct HafiView: View {
                     timing(labels:["10 min","30 min","60 min"],selection:$desk.delay)
                 } footer:{Text(desk.warning.isEmpty ? t("Confirmez la quantité et la référence exacte.","Confirm the quantity and scope.") : desk.warning).foregroundStyle(desk.warning.isEmpty ? Color.secondary:.red)}
                 actionRow(t("Envoyer le devis","Send quote"),icon:"checkmark.circle",action:"confirm")
-                DisclosureGroup("Working calendar"){WorkCalendar(provider:market.shop)}
+                DisclosureGroup("Working calendar"){WorkCalendar(provider:market.shop,busy:market.blockedHours(market.current))}
             }.navigationTitle(t("Votre devis","Your quote"))
             .toolbar {ToolbarItemGroup(placement:.keyboard){Spacer();Button(t("OK","Done")){editing=false}}}
         }
