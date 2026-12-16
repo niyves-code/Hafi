@@ -138,30 +138,3 @@ private extension View {
             .background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:24))
     }
 }
-struct Conversation:View {
-    @Binding var desk:Desk
-    let index:Int
-    @State private var message=""
-    @Environment(\.dismiss) var dismiss
-    var body:some View {
-        NavigationStack {
-            if let r=desk.selected,r.quotes.indices.contains(index) {
-                let q=r.quotes[index]
-                List {
-                    Section("Demo chat · On this device"){
-                        Text(desk.money(q.total)+" · "+q.info)
-                        ForEach(Array((q.chat ?? []).enumerated()),id:\.offset){_,text in
-                            Text(text).frame(maxWidth:.infinity,alignment:.trailing).foregroundStyle(Color.hafi)
-                        }
-                    }
-                }.navigationTitle(q.shop).navigationBarTitleDisplayMode(.inline)
-                .safeAreaInset(edge:.bottom){
-                    HStack {
-                        TextField("Message",text:$message,axis:.vertical).textFieldStyle(.roundedBorder)
-                        Button("Send"){desk.chat(index,message);message=""}
-                    }.padding().background(.regularMaterial)
-                }.toolbar{Button("Done"){dismiss()}}
-            }
-        }
-    }
-}

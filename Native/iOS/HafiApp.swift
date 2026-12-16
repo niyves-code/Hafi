@@ -39,7 +39,10 @@ struct HafiView: View {
     let logout: () -> Void
     @State private var buyer = false
     @State private var chatting=false
-    @State private var chatIndex=0
+    @State private var chatID:String?
+    @State private var nearby=false
+    @State private var responding:Nearby?
+    @State private var filters=NearbyFilters()
     @State private var help = false
     @State private var search = ""
     @State private var closeRequest = false
@@ -80,22 +83,26 @@ struct HafiView: View {
                 .tabItem { Label(desk.tabs[0],systemImage:"plus.bubble.fill") }.tag(0)
             NavigationStack {
                 inbox(shop:false)
-                    .searchable(text:$search,prompt:t("Demande ou quartier","Ask or area"))
                     .navigationDestination(isPresented:pushed("offers",root:"history")) { offers }
             }.tabItem { Label(desk.tabs[1],systemImage:"list.bullet.rectangle.fill") }.tag(1)
             NavigationStack {
-                ShopHome(market:$market,buyer:$buyer,reply:{send("reply",$0)})
+                ShopHome(market:$market,buyer:$buyer,reply:{_ in nearby=true;send("history")})
                     .navigationDestination(isPresented:pushed("quote",root:"shop")) { quote }
             }.tabItem { Label(desk.tabs[2],systemImage:"storefront.fill") }.tag(2)
             NavigationStack { more }
                 .tabItem { Label(desk.tabs[3],systemImage:"ellipsis") }.tag(3)
         }
         .tint(.hafi)
+        .sheet(item:$responding){card in RespondView(market:$market,card:card)}
+        .sheet(isPresented:$chatting){ChatsView(market:$market,selected:chatID)}
         .sheet(isPresented:$help) { helpSheet }
 
     }
 
     // The controls live on the standard navigation and tab surfaces.
+    private var chatButton:some View {
+        Button{chatID=nil;chatting=true} label:{ChatBadge(count:ChatService.unread(market))}.accessibilityLabel("Chats").accessibilityIdentifier("openChats")
+    }
     private var ask: some View {
         ScrollView {
             VStack(spacing:18) {
@@ -125,6 +132,7 @@ struct HafiView: View {
                     }.fixedSize().foregroundStyle(Color.hafi)
                 }.accessibilityLabel(t("À propos de Hafi","About Hafi"))
             }
+            ToolbarItem(placement:.topBarTrailing) {chatButton}
             ToolbarItem(placement:.topBarTrailing) {
                 Menu {
                     Button { help = true } label: { Label(t("Mode d’emploi","How to use Hafi"),systemImage:"questionmark.circle") }
@@ -149,7 +157,15 @@ struct HafiView: View {
             return shop ? r.acceptsQuote : search.isEmpty || (r.label+" "+r.area).localizedCaseInsensitiveContains(search)
         }
         return List {
-            if !ids.isEmpty {
+            Picker("Requests",selection:$nearby) {
+                Text("My Asks").tag(false);Text("Nearby Asks").tag(true)
+            }.pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+            if nearby {
+                NearbySection(market:$market,filters:$filters,open:{id in chatID=id;chatting=true},responding:$responding)
+            }else {
+                TextField("Search my Asks",text:$search)
+            }
+            if !nearby && !ids.isEmpty {
                 Section {
                     ForEach(ids,id:\.self){i in
                         let r = desk.orders[i]
@@ -169,8 +185,7 @@ struct HafiView: View {
                     }
                 }
             }
-        }.overlay {
-            if ids.isEmpty {
+            if !nearby && ids.isEmpty {
                 if !shop && !search.isEmpty {ContentUnavailableView.search(text:search)}
                 else {
                     ContentUnavailableView {
@@ -182,8 +197,10 @@ struct HafiView: View {
                     }
                 }
             }
-        }.navigationTitle(shop ? desk.tabs[2]:"My Asks")
+        }.navigationTitle("Requests")
+        .onChange(of:desk.page){_,page in if page=="offers"{nearby=false;search=""}}
         .toolbar {
+            ToolbarItem(placement:.topBarTrailing) {chatButton}
             ToolbarItem(placement:.topBarTrailing) {
                 Button {send("ask")} label:{Label(t("Nouvelle demande","New request"),systemImage:"plus")}
             }
@@ -210,18 +227,17 @@ struct HafiView: View {
                                 if let reason=q.reason {Label("AI suggested · "+reason,systemImage:"sparkles").font(.footnote).foregroundStyle(.secondary)}
                             }
                             HStack {
-                                Button("Chat",systemImage:"bubble.left"){chatIndex=i;chatting=true}
+                                if q.seller != nil {Button("Chat",systemImage:"bubble.left"){chatID=ChatService.open(&market,i);chatting=chatID != nil}}
                                 Spacer()
-                                if r.pending {Button("Accept",systemImage:"checkmark"){send("pick",i)}}
+                                if r.pending {Button("Accept",systemImage:"checkmark"){
+                                    if let id=q.thread {ChatService.accept(&market,id)}else{send("pick",i)}
+                                }.disabled(q.seller.map{ChatService.blocked(market,$0)} ?? false)}
                             }.buttonStyle(.borderless)
                         }
                     }
                 }
                 if r.pending {
                     Section {
-                        if r.acceptsQuote {
-                            Button {send("reply",desk.current)} label:{Label(t("Répondre comme vendeur","Reply from my shop"),systemImage:"storefront")}
-                        }
                         Button {UIPasteboard.general.string = desk.message; copied=true} label:{
                             Label(copied ? t("Copié","Copied"):t("Copier le message","Copy French message"),systemImage:copied ? "checkmark":"doc.on.doc")
                         }
@@ -241,7 +257,7 @@ struct HafiView: View {
                     ToolbarItem(placement:.topBarTrailing) { ShareLink(item:desk.message) }
                 }
             }
-            .sheet(isPresented:$chatting){Conversation(desk:$desk,index:chatIndex)}
+
             .confirmationDialog(t("Fermer cette demande ?","Close this request?"),isPresented:$closeRequest,titleVisibility:.visible){
                 Button(t("Fermer sans achat","Close without purchase"),role:.destructive){send("close")}
             }
@@ -287,6 +303,7 @@ struct HafiView: View {
                 NavigationLink { ProfileEditor(market:$market) } label:{
                     Label {VStack(alignment:.leading){ Text(t("Profil","Profile")).font(.headline); Text(market.me.fullName).font(.subheadline).foregroundStyle(.secondary)}} icon:{Image(systemName:"person.crop.circle.fill").font(.title)}
                 }
+                Button{chatID=nil;chatting=true} label:{Label("Chats",systemImage:"bubble.left.and.bubble.right")}.badge(ChatService.unread(market))
                 NavigationLink {FavoritesView(market:$market)} label:{Label("Favorites",systemImage:"heart")}
                 NavigationLink { Alerts(market:$market) } label:{Label("Notifications",systemImage:"bell")}
                 NavigationLink { Reports(market:$market) } label:{Label(t("Rapports","Reports"),systemImage:"chart.bar")}

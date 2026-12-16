@@ -49,6 +49,7 @@ struct ProfileEditor:View {
                 TextField("Last name",text:$market.me.last)
             }
             Section("Public profile"){
+                Pictures(photos:Binding(get:{market.shop.avatar.map{[$0]} ?? []},set:{market.shop.avatar=$0.first}),limit:1)
                 TextField("Shop or provider name",text:$market.shop.name)
                 Picker("Neighbourhood",selection:$market.shop.area){
                     ForEach(market.desk.zones,id:\.self){Text($0)}
@@ -121,13 +122,7 @@ struct ShopHome:View {
                 }.padding(.vertical,4)
             }
         }
-        Section("Requests for quotes") {
-            let ids=market.desk.orders.indices.filter{market.desk.orders[$0].acceptsQuote}
-            if ids.isEmpty {Text("No requests waiting for a quote.").foregroundStyle(.secondary)}
-            ForEach(ids,id:\.self){i in
-                Button {reply(i)} label:{Label(market.desk.orders[i].label,systemImage:"text.bubble")}
-            }
-        }
+        Button("Nearby Asks",systemImage:"location"){reply(-1)}
     }
     @ViewBuilder private var buyerSections:some View {
         Section {
