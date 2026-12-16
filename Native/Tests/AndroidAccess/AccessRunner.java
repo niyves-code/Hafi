@@ -110,6 +110,74 @@ public class AccessRunner extends Instrumentation {
         }finally{prefs.edit().remove("seenReply."+id+".1").apply();}
         report+=" navigation/targets/reselect/badges";
     }
+    // Use a throwaway local account. Restore the original store, even if an assertion fails.
+    void profiles() throws Exception {
+        SharedPreferences store=a.getPreferences(0);
+        String saved=store.getString("market1",null);
+        String start=java.util.UUID.randomUUID().toString(),next=start+"a1";
+        String phone="257"+String.valueOf(System.currentTimeMillis()).substring(5);
+        String[] files=new String[2];
+        try {
+            go("signup","signup");
+            runOnMainSync(()->{a.fields.get("login").setText(phone);a.fields.get("secret").setText(start);});
+            go("auth","otp");
+            String code=a.view.optJSONArray("blocks").getJSONObject(1).getString("title").replaceAll("[^0-9]","");
+            runOnMainSync(()->a.fields.get("otp").setText(code));go("verify","names");
+            runOnMainSync(()->{a.fields.get("first").setText("Test");a.fields.get("last").setText("Account");});
+            go("register","core");go("profile","profile");
+            for(int i=0;i<2;i++){
+                final int type=i;
+                AlertDialog[] crop=new AlertDialog[1];
+                runOnMainSync(()->crop[0]=MediaService.crop(a,MediaService.read(a,type==0?"seed-portrait":"seed-user-landscape",1),type));
+                waitForIdleSync();
+                runOnMainSync(()->crop[0].getButton(AlertDialog.BUTTON_POSITIVE).performClick());
+                waitForIdleSync();SystemClock.sleep(300);
+                files[i]=a.view.getJSONArray("blocks").getJSONObject(0).getJSONArray("items").getString(1-i);
+                if(files[i].isEmpty() || !a.view.getString("storage").contains(files[i]))throw new AssertionError("missing media");
+                android.graphics.Bitmap cropped=MediaService.read(a,files[i],1);
+                if(cropped.getWidth()!=cropped.getHeight()*(i==0?1:3))throw new AssertionError("crop ratio");
+                act("removeImage",i);
+                if(a.view.getString("storage").contains(files[i]) || a.getFileStreamPath(files[i]).exists())throw new AssertionError("remove media");
+            }
+            go("shop","shop");go("shops","shops");go("shopProfile","shopProfile");
+            files[0]=MediaService.save(a,MediaService.read(a,"seed-store",1));
+            a.extra.put("result",files[0]);act("profileImage",0);
+            runOnMainSync(()->{
+                a.fields.get("s.name").setText("Test market");
+                a.fields.get("s.address").setText("Kinama");
+                a.fields.get("s.phone").setText(phone);
+                a.fields.get("s.category").setText("Goods");
+                a.fields.get("holder").setText("Test Account");
+            });
+            act("shopStatus",0);
+            runOnMainSync(()->a.settings.secrets.get("destinationNumber").setText("25700005555"));
+            go("saveShop","shopProfile");find("","Shop profile saved");
+            if(a.saved.contains("25700005555"))throw new AssertionError("unmasked payout");
+            open("reviews","Public shop","reviews");find("","Test market");
+            go("more","more");go("settings","settings");
+            act("theme",2);if(!a.darkMode())throw new AssertionError("theme");
+            go("changePassword","changePassword");
+            runOnMainSync(()->{
+                a.settings.secrets.get("currentSecret").setText(start);
+                a.settings.secrets.get("nextSecret").setText(next);
+                a.settings.secrets.get("againSecret").setText(next);
+            });
+            go("secureSave","settings");
+            if(a.saved.contains(start))throw new AssertionError("plain text");
+            go("deleteWarning","deleteWarning");go("blockers","blockers");go("deleteFinal","deleteFinal");
+            runOnMainSync(()->{
+                a.fields.get("word").setText("DELETE");
+                a.settings.secrets.get("currentSecret").setText(next);
+                a.apply("deleteNow",0);
+            });
+            check("grace");go("logout","signin");
+            runOnMainSync(()->{a.fields.get("login").setText(phone);a.fields.get("secret").setText(next);});
+            go("auth","grace");go("restore","core");
+        } finally {
+            store.edit().putString("market1",saved).commit();
+            for(String file:files)if(file!=null)a.deleteFile(file);
+        }
+    }
     public void onStart(){
         Bundle result=new Bundle();
         try{
@@ -119,6 +187,9 @@ public class AccessRunner extends Instrumentation {
             waitForIdleSync();
             report=a.getResources().getConfiguration().screenWidthDp+"dp font="+a.getResources().getConfiguration().fontScale;
             check("signin");go("signup","signup");back("signin");
+            if("true".equals(args.getString("profiles"))){
+                profiles();result.putString("passed",report);finish(Activity.RESULT_OK,result);return;
+            }
             if(!args.containsKey("account") || !args.containsKey("demo")){
                 // Manual sign-in keeps credentials out of scripts and shell history.
                 for(int n=0;n<480 && !a.view.optBoolean("signed");n++)SystemClock.sleep(250);
@@ -126,6 +197,16 @@ public class AccessRunner extends Instrumentation {
             }else{
                 runOnMainSync(()->{a.fields.get("login").setText(args.getString("account"));a.fields.get("secret").setText(args.getString("demo"));});
                 go("auth","core");
+            }
+            if("true".equals(args.getString("blockers"))){
+                go("more","more");go("settings","settings");go("deleteWarning","deleteWarning");
+                go("cancelDelete","settings");go("deleteWarning","deleteWarning");go("blockers","blockers");
+                if(a.view.optInt("tab")!=4)throw new AssertionError("wrong settings tab");
+                find("ordersBuyer","Active orders");find("ordersSeller","Active orders");
+                open("ordersWallet","Commission owed","orders/wallet");back("blockers");
+                open("ordersBuyer","Active orders","orders/queue");back("blockers");
+                go("cancelDelete","settings");
+                result.putString("passed",report);finish(Activity.RESULT_OK,result);return;
             }
             navigation();
             if("true".equals(args.getString("navbar"))){

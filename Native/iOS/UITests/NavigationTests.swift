@@ -22,6 +22,93 @@ final class NavigationTests: XCTestCase {
         XCTFail("Could not fully reveal \(target)",file:file,line:line)
     }
 
+    @MainActor func testPhotoCrop() throws {
+        let app=XCUIApplication()
+        app.launchArguments=["-HafiUITest","-HafiSeedTest"]
+        app.launch()
+        let profile=app.tabBars.firstMatch.buttons["Profile"]
+        XCTAssertTrue(profile.waitForExistence(timeout:10));profile.tap()
+        for (title,ratio) in [("Profile picture","Crop square"),("Profile banner","Crop banner")] {
+            app.buttons[title].firstMatch.tap()
+            app.buttons["Photo library"].firstMatch.tap()
+            XCTAssertTrue(app.buttons["Cancel"].firstMatch.waitForExistence(timeout:5))
+            let grid=app.otherElements["PXGGridLayout-Group"].firstMatch
+            guard grid.waitForExistence(timeout:5) else{throw XCTSkip("Simulator photo library needs an image")}
+            grid.coordinate(withNormalizedOffset:CGVector(dx:0.16,dy:0.18)).tap()
+            let use=app.buttons["Use photo"].firstMatch
+            XCTAssertTrue(use.waitForExistence(timeout:6))
+            XCTAssertTrue(app.navigationBars[ratio].exists)
+            app.sliders.firstMatch.adjust(toNormalizedSliderPosition:0.3)
+            use.tap()
+            let menu=app.buttons[title].firstMatch
+            XCTAssertTrue(menu.waitForExistence(timeout:5));menu.tap()
+            app.buttons["Remove"].firstMatch.tap()
+        }
+    }
+
+    @MainActor func testProfileSettings(){
+        let app=XCUIApplication()
+        app.launchArguments=["-HafiUITest","-HafiSeedTest"]
+        app.launch()
+        let tabs=app.tabBars.firstMatch.buttons
+        XCTAssertTrue(tabs["Profile"].waitForExistence(timeout:10));tabs["Profile"].tap()
+        for title in ["Profile picture","Profile banner"] {
+            let button=app.buttons[title].firstMatch
+            reach(button,in:app);button.tap()
+            let remove=app.buttons["Remove"].firstMatch
+            XCTAssertTrue(remove.waitForExistence(timeout:3));remove.tap()
+        }
+        tabs["Shop"].tap()
+        app.buttons["Shop Profile"].firstMatch.tap()
+        let shop=app.buttons.containing(NSPredicate(format:"label CONTAINS '100% complete'")).firstMatch
+        XCTAssertTrue(shop.waitForExistence(timeout:4));shop.tap()
+        let name=app.descendants(matching:.any)["shop.name"].firstMatch
+        reach(name,in:app);name.tap();name.typeText(" Test")
+        app.navigationBars.buttons["Save"].tap()
+        XCTAssertTrue(app.alerts["Shop profile saved."].waitForExistence(timeout:4));app.alerts.buttons["OK"].tap()
+        app.swipeDown()
+        app.buttons["Public shop page"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Shop reviews"].waitForExistence(timeout:5))
+        tabs["More"].tap();app.buttons["Settings"].tap()
+        let delete=app.buttons["Delete account"].firstMatch
+        reach(delete,in:app);delete.tap()
+        XCTAssertTrue(app.staticTexts["Delete your Hafi account?"].waitForExistence(timeout:5))
+        app.buttons["Proceed"].tap()
+        XCTAssertTrue(app.buttons.containing(NSPredicate(format:"label CONTAINS 'Active orders'")).firstMatch.waitForExistence(timeout:5))
+        XCTAssertFalse(app.buttons["Continue"].exists)
+    }
+
+    @MainActor func testCleanAccount(){
+        let app=XCUIApplication()
+        let start=UUID().uuidString,changed=UUID().uuidString+"a1"
+        app.launchArguments=["-HafiUITest","-HafiSeedTest","-HafiCleanTest"]
+        app.launchEnvironment["HAFI_TEST_INPUT"]=start
+        app.launch()
+        let more=app.tabBars.firstMatch.buttons["More"]
+        XCTAssertTrue(more.waitForExistence(timeout:10));more.tap()
+        app.buttons["Settings"].tap()
+        app.buttons["Change password"].tap()
+        for (label,value) in [("Current password",start),("New password",changed),("Confirm new password",changed)]{
+            let field=app.secureTextFields[label].firstMatch
+            field.tap();field.typeText(value)
+        }
+        let save=app.buttons["Save password"]
+        save.tap()
+        XCTAssertTrue(app.alerts["Password changed"].waitForExistence(timeout:5))
+        app.alerts.buttons["Done"].tap()
+        let delete=app.buttons["Delete account"].firstMatch
+        reach(delete,in:app);delete.tap()
+        app.buttons["Proceed"].tap();app.buttons["Continue"].tap()
+        let word=app.textFields["Type DELETE"];word.tap();word.typeText("DELETE")
+        let proof=app.secureTextFields["Current password"].firstMatch
+        proof.tap();proof.typeText(changed)
+        app.buttons["Delete account"].firstMatch.tap()
+        app.alerts.buttons["Yes, delete my account"].tap()
+        let restore=app.buttons["Restore my account"]
+        XCTAssertTrue(restore.waitForExistence(timeout:5));restore.tap()
+        XCTAssertTrue(more.waitForExistence(timeout:5))
+    }
+
     @MainActor func testAccessAndReturn() {
         let app=XCUIApplication()
         app.launchArguments=["-HafiUITest","-HafiSeedTest"]
@@ -275,7 +362,7 @@ final class NavigationTests: XCTestCase {
         app.buttons["Done"].firstMatch.tap()
         tabs["Shop"].tap()
         app.buttons["Shop reviews"].firstMatch.tap()
-        XCTAssertTrue(app.textFields["Public reply"].waitForExistence(timeout:4))
+        reach(app.textFields["Public reply"].firstMatch,in:app)
         capture("Reviews")
     }
 
