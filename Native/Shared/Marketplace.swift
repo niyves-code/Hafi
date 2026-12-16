@@ -44,6 +44,8 @@ enum Days {
 struct Listing: Codable, Equatable, Identifiable {
     var id = UUID().uuidString
     var name = "", summary = "", details = ""
+    var stock:Int?
+    var remaining:Int {stock ?? OrderConfig.initialStock}
     var unit:String?,discount:Int?
     var saleUnit:String {unit?.isEmpty==false ? unit!:(service ? "service":"item")}
     var price = 0, rate = 0 // BIF and basis points
@@ -75,6 +77,7 @@ struct Provider: Codable, Equatable {
     var days:[Int] = [0,1,2,3,4]
     var listings:[Listing] = []
     var stars:Double?, km:Double?
+    var deliveryFee:Int?,rideFee:Int?,vehicle:String?
     var billingInfo:BillingProfile?
     var avatar:Attachment?
     var sampleCounts:[Int]?, opened:Int?
@@ -124,6 +127,10 @@ struct Summary {
 }
 
 struct Market: Codable, Equatable {
+    var orderStore:[Trade]?,cartStore:[CartItem]?,noticeStore:[OrderNotice]?
+    var trades:[Trade] {get{orderStore ?? []} set{orderStore=newValue}}
+    var basket:[CartItem] {get{cartStore ?? []} set{cartStore=newValue}}
+    var orderNotices:[OrderNotice] {get{noticeStore ?? []} set{noticeStore=newValue}}
     var documentStore:[Bill]?
     var seedVersion:Int?
     static let otp = "123456"
@@ -164,8 +171,17 @@ struct Market: Codable, Equatable {
         members.append(Member(identity:phone,verifier:token,first:clean[0],middle:clean[1],last:clean[2],profile:Provider(name:clean[0]+"’s shop",area:"Kinama",opened:Days.today)))
         return true
     }
+    func reserved(_ listing:String)->Int {
+        trades.filter{$0.seller==current && !$0.closed && $0.completed==nil}.reduce(0){count,o in
+            guard let i=o.listingIDs.firstIndex(of:listing) else{return count}
+            return count+(o.stockTaken ? 0:o.products[i].quantity)
+        }
+    }
+    func inUse(_ listing:String)->Bool {
+        trades.contains{$0.seller==current && !$0.closed && $0.listingIDs.contains(listing) && ($0.completed==nil || $0.canReturn(OrderService.now))}
+    }
     mutating func save(_ listing:Listing) {
-        guard listing.valid else{return}
+        guard listing.valid,listing.remaining>=reserved(listing.id) else{return}
         if let i=shop.listings.firstIndex(where:{$0.id==listing.id}) {shop.listings[i]=listing}
         else {shop.listings.insert(listing,at:0)}
     }

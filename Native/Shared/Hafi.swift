@@ -16,6 +16,7 @@ struct Quote: Codable, Equatable {
 struct Request: Codable, Equatable {
     let part: String, amount: Int, area: String, due: Int
     var quotes: [Quote] = []
+    var orderOnly:Bool?
     var chosen: Int?
     var collected: Bool?
     var key:String?,posted:Double?,distance:Double?,direct:Int?
@@ -110,7 +111,7 @@ struct Desk: Codable, Equatable {
         case "shop","history":
             let shop = page == "shop"
             hero(shop ? t("Ma boutique","My shop") : "My Asks",shop ? t("Demandes en attente de devis","Requests waiting for your quote") : t("Historique sur cet appareil","History on this device"))
-            for (i,r) in orders.enumerated() where !shop || r.acceptsQuote {
+            for (i,r) in orders.enumerated() where r.orderOnly != true && (!shop || r.acceptsQuote) {
                 let status = r.status
                 b.append(Block("row",r.label,r.area+"  ·  "+times[r.due]+"  ·  "+status, shop ? "reply" : "open",[],i))
             }

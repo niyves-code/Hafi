@@ -70,9 +70,9 @@ enum BillState:Int,Codable,CaseIterable {
     }
 }
 enum PayMethod:Int,Codable,CaseIterable {
-    case cash,mobile,bank
+    case cash,mobile,bank,card
     func label(_ fr:Bool)->String {
-        (fr ? ["Espèces","Mobile money","Virement bancaire"]:["Cash","Mobile money","Bank transfer"])[rawValue]
+        (fr ? ["Espèces","Mobile money","Virement bancaire","Carte"]:["Cash","Mobile money","Bank transfer","Card"])[rawValue]
     }
 }
 struct BillPayment:Codable,Equatable {
@@ -168,20 +168,26 @@ enum InvoiceService {
     @discardableResult static func accepted(_ m:inout Market,order:Int,quote:Int,today:Int=Days.today)->Bool {
         guard m.desk.orders.indices.contains(order) else{return false}
         let r=m.desk.orders[order]
-        guard r.pending,r.quotes.indices.contains(quote),let key=r.key else{return false}
+        guard r.pending,r.quotes.indices.contains(quote),r.key != nil else{return false}
         let q=r.quotes[quote]
         guard let seller=q.seller,m.members.indices.contains(seller),!ChatService.blocked(m,seller) else{return false}
         let product=m.members[seller].profile.listings.first{$0.id==q.listingID}
         let tax=q.tax ?? 0
         let lines=BillLine.agreed(r.label,r.amount,q.total-tax,tax,product)
-        guard draft(&m,seller:seller,buyer:m.current,reference:key,ask:key,category:r.category,lines:lines,today:today) != nil else{return false}
-        m.desk.orders[order].quotes[quote].tax=lines.reduce(0){$0+$1.chargedTax}
-        m.desk.orders[order].chosen=quote
-        return true
+        return OrderService.acceptOffer(&m,request:order,quote:quote,lines:lines,listing:product)
+    }
+    static func paidOrder(_ m:inout Market,_ o:Trade,day:Int)->String? {
+        let viewer=m.current
+        defer{m.current=viewer}
+        m.current=o.seller
+        guard let id=draft(&m,seller:o.seller,buyer:o.buyer,reference:o.reference,ask:o.ask,category:o.category,lines:o.lines,today:day,sample:o.sample),
+              issue(&m,id,method:o.payment.method.billing,today:day) else{return nil}
+        if o.total>0 && !pay(&m,id,amount:o.total,method:o.payment.method.billing,today:day){return nil}
+        return id
     }
     static func canReopen(_ m:Market,_ r:Request)->Bool {
         guard let key=r.key else{return true}
-        return !m.documents.contains{$0.ask==key && $0.issued != nil}
+        return !m.trades.contains{$0.ask==key} && !m.documents.contains{$0.ask==key && $0.issued != nil}
     }
     static func withdraw(_ m:inout Market)->Bool {
         guard let r=m.desk.selected,canReopen(m,r) else{return false}
@@ -225,6 +231,7 @@ enum InvoiceService {
     @discardableResult static func credit(_ m:inout Market,_ id:String,today:Int=Days.today)->String? {
         guard let i=m.documents.firstIndex(where:{$0.id==id}) else{return nil}
         let original=m.documents[i]
+        if m.trades.contains(where:{$0.bill==id && $0.stage != .refunded}) {return nil}
         guard original.seller==m.current,original.kind != .credit,original.cancelled==nil,let day=original.issued,today>=day else{return nil}
         var note=original
         note.id=UUID().uuidString;note.original=id;note.originalNumber=original.number
@@ -236,7 +243,12 @@ enum InvoiceService {
     }
     static func entries(_ m:Market,_ range:ClosedRange<Int>,sales:Bool)->[Record] {
         list(m,sales:sales).compactMap{b in
-            guard let date=b.issued,range.contains(date) else{return nil}
+            guard var date=b.issued else{return nil}
+            if let order=m.trades.first(where:{$0.bill==(b.original ?? b.id)}) {
+                guard let completed=order.completed else{return nil}
+                if b.kind != .credit {date=OrderService.day(completed)}
+            }
+            guard range.contains(date) else{return nil}
             return Record(id:b.id,buyer:b.buyer,seller:b.seller,provider:b.vendor.shop,area:b.vendor.address,item:b.lines[0].name,date:date,amount:(b.subtotal-b.discount)*b.sign,tax:b.tax*b.sign,issued:true,sample:b.sample,category:b.category,withheld:b.withholding*b.sign)
         }
     }
