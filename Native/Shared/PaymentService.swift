@@ -37,7 +37,12 @@ enum PaymentService {
         order.payment.state = order.payment.state == .pending ? .void:.refunded
         order.payment.fee=0
     }
+    // A post-release claim needs a gateway-supported payout reversal in production.
+    static func reserveClaim(_ order:inout Trade){
+        if order.payment.state == .released {order.payment.state = .held}
+    }
     static func freeze(_ order:inout Trade){
+        reserveClaim(&order)
         if order.payment.state == .held {order.payment.state = .disputed}
     }
 }

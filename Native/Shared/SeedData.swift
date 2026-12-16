@@ -75,7 +75,7 @@ extension Market {
         records[0].cancelled=true
         past.insert(Request(part:service.name,amount:1,area:taxi.area,due:1,quotes:[Quote(shop:taxi.name,total:service.total,minutes:15,seller:ids[5],km:taxi.km,availability:"Cancelled")],chosen:0,collected:false,category:"Transport",date:today),at:0)
         let cement=BillLine(shops[9].listings[0],quantity:2)
-        past.insert(Request(part:"Two bags of cement",amount:2,area:"Kinama",due:2,quotes:[Quote(shop:shops[9].name,total:cement.total,minutes:30,seller:ids[10],km:shops[9].km,availability:"This week",tax:cement.tax)],category:"Building materials",date:today),at:0)
+        past.insert(Request(part:"Two bags of cement",amount:2,area:"Kinama",due:2,quotes:[Quote(shop:shops[9].name,total:cement.total,minutes:30,listingID:shops[9].listings[0].id,seller:ids[10],km:shops[9].km,availability:"This week",tax:cement.tax)],category:"Building materials",date:today),at:0)
         past.insert(Request(part:"School uniform alteration",amount:1,area:"Kinama",due:2,category:"Other",date:today),at:0)
         desk.orders += past
     }

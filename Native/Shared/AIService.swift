@@ -217,8 +217,10 @@ extension AIService {
 extension Market {
     func matches(_ draft:AskDraft,today:Int=Days.today)->[Match] {
         guard !draft.query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !draft.photos.isEmpty else{return []}
-        let offers=visible.filter{$0.0 != current && !ChatService.blocked(self,$0.0)}.map{($0.0,members[$0.0].profile,$0.1,score($0.0,$0.1,today))}
-        return AIService.match(draft,offers:offers,history:purchases,asks:desk.orders,today:today)
+        let offers=visible.filter{seller,item in
+            seller != current && !ChatService.blocked(self,seller) && (item.service || item.remaining-reserved(item.id,seller:seller)>=draft.count)
+        }.map{($0.0,members[$0.0].profile,$0.1,score($0.0,$0.1,today))}
+        return AIService.match(draft,offers:offers,history:purchases,asks:desk.orders.filter{$0.orderOnly != true},today:today)
     }
     mutating func submit(_ draft:AskDraft) {
         if draft.photos.count>5 {desk.warning="Choose up to five photos.";return}

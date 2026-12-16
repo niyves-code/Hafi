@@ -344,3 +344,53 @@ precondition(orders.members[11].profile.listings[0].remaining==count)
 precondition(!OrderService.act(&orders,basketOrder.id,"cancel"))
 precondition(!PaymentService.options(.rider).contains(.cash) && !PaymentService.options(.visit).contains(.cash))
 print("Order stages, seller and rider actions, refunds, escrow deadlines, disputes, cash, stock, cart and notifications passed.")
+let afterRelease=orders.trades.first{$0.buyer==0 && $0.stage == .completed && !$0.service}!
+let afterID=afterRelease.id,returnAt=afterRelease.delivered!+OrderConfig.returns
+precondition(!OrderService.act(&orders,afterID,"return",reason:"Late",now:returnAt+1))
+precondition(OrderService.act(&orders,afterID,"return",reason:"Damaged",photos:[Attachment(file:"evidence.jpg",hint:"")]))
+precondition(orders.trades.first{$0.id==afterID}!.payment.state == .held)
+orders.current=afterRelease.seller
+precondition(OrderService.act(&orders,afterID,"refuse",reason:"Please review"))
+orders.current=afterRelease.buyer
+precondition(OrderService.act(&orders,afterID,"dispute"))
+let heldClaim=orders.trades.first{$0.id==afterID}!
+precondition(heldClaim.payment.state == .disputed && heldClaim.photos.count==1)
+
+// A held order is billed immediately but counts once, at completion.
+var delivery=Market()
+let start=OrderService.now
+let deliveryDay=OrderService.day(start)
+let prior=delivery.report(4,today:deliveryDay).total
+let rice=delivery.members[11].profile.listings[0]
+let cementItem=delivery.members[10].profile.listings[0]
+precondition(OrderService.change(&delivery,11,rice.id,2))
+precondition(OrderService.change(&delivery,10,cementItem.id,1))
+let sale=OrderService.checkout(delivery,seller:11)!
+precondition(OrderService.submit(&delivery,sale,approved:true,now:start)==nil)
+precondition(delivery.report(4,today:deliveryDay).total==prior && OrderService.cart(delivery).map{$0.seller}==[10])
+delivery.current=11
+for action in ["accept","advance","advance","advance"] {precondition(OrderService.act(&delivery,sale.id,action,now:start))}
+delivery.current=0
+precondition(!OrderService.act(&delivery,sale.id,"cancel",now:start))
+precondition(OrderService.act(&delivery,sale.id,"confirm",now:start))
+precondition(delivery.report(4,today:deliveryDay).total==prior+sale.total)
+precondition(OrderService.act(&delivery,sale.id,"return",reason:"Damaged",now:start))
+delivery.current=11
+precondition(OrderService.act(&delivery,sale.id,"approve",now:start))
+precondition(!OrderService.act(&delivery,sale.id,"approve",now:start))
+precondition(delivery.shop.listings[0].remaining==rice.remaining)
+delivery.current=0
+precondition(delivery.report(4,today:deliveryDay).total==prior)
+precondition(!delivery.rate(sale.id,shop:5,service:5))
+let listingID=delivery.members[2].profile.listings[0].id
+var visit=OrderService.checkout(delivery,seller:2,service:listingID)!
+visit.address="Kinama";visit.slot=OrderService.slots(delivery,2,now:start).first
+var duplicate=visit;duplicate.id=UUID().uuidString
+precondition(OrderService.submit(&delivery,visit,approved:true,now:start)==nil)
+precondition(OrderService.submit(&delivery,duplicate,approved:true,now:start) != nil)
+OrderService.reconcile(&delivery,now:start+OrderConfig.acceptance-1)
+precondition(delivery.trades[0].waiting)
+OrderService.reconcile(&delivery,now:start+OrderConfig.acceptance)
+precondition(delivery.trades[0].payment.state == .refunded)
+precondition(OrderService.slots(delivery,2,now:start).contains(visit.slot!))
+print("Checked grouped checkout, payment-to-completion reports, refund credit, slot conflicts and exact timeout.")

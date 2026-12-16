@@ -22,7 +22,6 @@ struct Trade:Codable,Equatable,Identifiable {
     var products:[BillLine],listingIDs:[String]
     var ask:String?,category:String?,slot:Int?,rider:Int?
     var delivery=Delivery.pickup,address="",pickup="",fee=0
-    var methodLabel:String {delivery.rawValue}
     var payment=Payment(),stage=OrderStage.placed
     var number="Checkout",thread=UUID().uuidString
     var placed:Double?,accepted:Double?,delivered:Double?,completed:Double?
@@ -98,7 +97,7 @@ enum OrderService {
         let i=m.basket.firstIndex{$0.buyer==user && $0.listing==id && $0.seller==seller}
         let count=(i.map{m.basket[$0].count} ?? 0)+delta
         if count<=0,let i {m.basket.remove(at:i);return true}
-        guard let product=item(m,seller,id),!product.service,count>0,count<=min(product.remaining,OrderConfig.maxQuantity) else{return false}
+        guard let product=item(m,seller,id),!product.service,count>0,count<=min(product.remaining-m.reserved(id,seller:seller),OrderConfig.maxQuantity) else{return false}
         if let i {m.basket[i].count=count}
         else {m.basket.append(CartItem(buyer:user,seller:seller,listing:id,count:count))}
         return true
@@ -156,7 +155,8 @@ enum OrderService {
     }
     static func available(_ m:Market,_ o:Trade)->Bool {
         for (i,id) in o.listingIDs.enumerated() where !id.isEmpty {
-            guard let p=item(m,o.seller,id),p.service==o.service else{return false}
+            guard let p=m.members[o.seller].profile.listings.first(where:{$0.id==id}),p.service==o.service else{return false}
+            if o.placed==nil && (!p.available || !p.enabled){return false}
             if o.placed==nil && o.ask==nil && BillLine(p,quantity:o.products[i].quantity) != o.products[i] {return false}
             if !o.service {
                 var reserved=0
@@ -289,6 +289,7 @@ enum OrderService {
         case "confirm" where buyer && o.handedOver:
             complete(&work,&o,now,automatic:false)
         case "return" where buyer && o.canReturn(now) && !text.isEmpty:
+            PaymentService.reserveClaim(&o)
             o.reason=text;o.photos=Array(photos.prefix(5))
             event(&work,&o,.requested,now)
         case "approve" where seller && o.stage == .requested && o.decision.isEmpty:
