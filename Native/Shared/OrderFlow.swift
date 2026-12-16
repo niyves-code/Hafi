@@ -265,7 +265,7 @@ struct OrderFlow:Codable {
             let list=queue(m)
             hero(role=="buyer" ? "My Orders":role=="seller" ? "Order management":"Delivery jobs","\(list.count) · "+labels[tab])
             picker("","tab",labels,tab,true)
-            if list.isEmpty {note("No orders in this section.")}
+            if list.isEmpty {note("No orders in this section. Check another tab or return to Shop.")}
             for (i,o) in list.enumerated(){
                 let person=role=="seller" ? m.members[o.buyer].fullName:m.members[o.seller].profile.name
                 let state=o.placed==nil && !o.closed ? "Continue checkout":o.stage.rawValue
