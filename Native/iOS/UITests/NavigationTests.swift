@@ -87,12 +87,20 @@ final class NavigationTests: XCTestCase {
         app.launch()
         let more=app.tabBars.firstMatch.buttons["More"]
         XCTAssertTrue(more.waitForExistence(timeout:10));more.tap()
-        let profile=app.buttons.containing(NSPredicate(format:"label CONTAINS 'Profile'")).firstMatch
-        reach(profile,in:app);profile.tap()
+        XCTAssertFalse(app.cells.containing(NSPredicate(format:"label CONTAINS 'Profile'")).firstMatch.exists)
+        let tabs=app.tabBars.firstMatch.buttons
+        XCTAssertEqual(tabs.count,5)
+        let profile=tabs["Profile"]
+        XCTAssertTrue(profile.isHittable)
+        profile.tap()
         XCTAssertTrue(app.navigationBars["Profile"].waitForExistence(timeout:5))
+        let nextMonth=app.buttons["Next month"].firstMatch
+        reach(nextMonth,in:app)
+        nextMonth.tap()
+        let shot=XCTAttachment(screenshot:app.screenshot())
+        shot.name="ProfileCalendar";shot.lifetime = .keepAlways;add(shot)
         reach(app.switches["Sunday"].firstMatch,in:app)
-        let edge=app.coordinate(withNormalizedOffset:CGVector(dx:0.005,dy:0.5))
-        edge.press(forDuration:0.05,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.91,dy:0.5)))
+        more.tap()
         let settings=app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout:5))
         reach(settings,in:app);settings.tap()
@@ -148,7 +156,9 @@ final class NavigationTests: XCTestCase {
         try fill(app.textFields["listingSummary"],"Glass")
         try fill(app.textFields["listingDetails"],"Window tint")
         try tap(app.buttons["Save"])
-        try tap(app.buttons["Manage Tinting"])
+        let manage=app.buttons["Manage Tinting"]
+        reach(manage,in:app)
+        try tap(manage)
         try tap(app.buttons["Disable"])
         capture("Shop")
         app.swipeDown()
@@ -281,9 +291,11 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(tabs["Shop"].waitForExistence(timeout:8))
         tabs["Shop"].tap()
         app.buttons["Invoices"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["bill-0"].firstMatch.waitForExistence(timeout:4))
+        XCTAssertTrue(app.navigationBars["Invoices"].firstMatch.waitForExistence(timeout:5))
         snap("SellerInvoices")
-        app.buttons["bill-0"].firstMatch.tap()
+        let draft=app.buttons["bill-0"].firstMatch
+        reach(draft,in:app)
+        draft.tap()
         snap("Draft")
         for _ in 0..<4 {
             if app.buttons["Issue"].firstMatch.isHittable {break}

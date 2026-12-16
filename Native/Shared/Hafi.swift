@@ -51,8 +51,9 @@ struct Desk: Codable, Equatable {
     var draft:AskDraft {get{savedDraft ?? AskDraft()} set{savedDraft=newValue}}
     var zones: [String] { ["Kinama", "Kamenge", "Asiatique"] }
     var times: [String] { [t("Maintenant","Now"), t("Aujourd’hui","Today"),t("Cette semaine","This week"),t("Flexible","Flexible")] }
-    var tabs: [String] { [t("Demander","Ask"), t("Demandes","Requests"),t("Boutique","Shop"),t("Plus","More")] }
-    var tab: Int { page == "more" ? 3 : page == "ask" ? 0 : page == "shop" || page == "quote" ? 2 : 1 }
+    static let tabRoutes = ["ask","history","shop","profile","more"]
+    var tabs: [String] { [t("Demander","Ask"),t("Demandes","Requests"),t("Boutique","Shop"),t("Profil","Profile"),t("Plus","More")] }
+    var tab:Int { Self.tabRoutes.firstIndex(of:page) ?? (page=="quote" ? 2:1) }
     func t(_ fr: String, _ en: String) -> String { english ? en : fr }
     func money(_ total: Int) -> String {
         let digits = String(total)
@@ -70,7 +71,7 @@ struct Desk: Codable, Equatable {
         }
         switch action {
         case "language": english.toggle()
-        case "ask", "history", "shop", "more": page = action
+        case "ask", "history", "shop", "profile", "more": page = action
         case "area": area = value
         case "due": due = value
         case "quantity": amount = min(99, max(1, amount + value))
@@ -104,7 +105,7 @@ struct Desk: Codable, Equatable {
         func feedback() { if !warning.isEmpty { b.append(Block("error",warning)) } }
         switch page {
         case "more":
-            hero(tabs[3], t("Préférences et aide","Settings and help"))
+            hero(tabs[4], t("Préférences et aide","Settings and help"))
             b.append(Block("row",t("Langue","Language"),english ? "English" : "Français","language"))
             b.append(Block("choice",t("Quartier de retrait","Pickup area"),"","area",zones,area))
             b.append(Block("card",t("Comment essayer Hafi","Try Hafi"),t("Vérifiez les offres.","Review suggestions, then choose an offer.")))

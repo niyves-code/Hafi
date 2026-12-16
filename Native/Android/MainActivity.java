@@ -588,17 +588,18 @@ public final class MainActivity extends Activity {
             shell.addView(root,0,new LinearLayout.LayoutParams(MATCH,0,1));
         }
         int replies=ReplyBadges.unread(getPreferences(0),state,view.optString("route"));
+        navigation.setProfile(view.optString("initials"),view.optString("avatar"));
         navigation.update(view.getJSONArray("tabs"),view.getInt("tab"),replies,view.optInt("unread"),en);
     }
 
     LinearLayout shell;
     HafiNavigationBar navigation;
-    private static final String[] TAB_ACTIONS={"ask","history","shop","more"};
+    private static final String[] TAB_ACTIONS={"ask","history","shop","profile","more"};
 
     private void selectTab(int index,boolean again){
         if(view.optBoolean("progress"))return;
         String route=view.optString("route");
-        boolean tabRoot=route.equals("shop") || route.equals("more") || route.equals("nearby")
+        boolean tabRoot=route.equals("profile") || route.equals("shop") || route.equals("more") || route.equals("nearby")
             || (route.equals("core") && state.optString("page").equals(TAB_ACTIONS[index]));
         if(again && tabRoot){
             scroll.smoothScrollTo(0,0);

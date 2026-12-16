@@ -4,7 +4,7 @@ Double-click **Open Hafi.command** on this Mac to launch the iPhone 17 Pro and P
 
 ## Try Ask
 
-Use the four tabs to Ask, manage Requests, switch Shop roles or open More. The iPhone and Pixel keep independent data on the device. New accounts have empty private histories. The supplied test login has sample history.
+The five tabs are Ask, Requests, Shop, Profile and More. Open Profile to edit your details, photo and working days. The iPhone and Pixel keep independent data on the device. New accounts have empty private histories. The supplied test login has sample history.
 
 1. Enter “Fix 2 sockets in Kinama today” or “Nahitaji fundi wa umeme Kinama leo”. iOS suggests details while you type. On Android, tap **Suggest details**. Review the category, location, quantity and urgency. The budget is optional and covers the whole Ask. An empty address uses your default neighbourhood.
 2. Try “phone” for one clarification, “Deux sacs de ciment à Kinama maintenant” for goods or “Nkeneye umuceri i Kinama ubu” for rice. Try “transport” and “mechanic” on the demo account to see a cancellation and a low rating. Select one provider to ask again or leave everyone matched.
@@ -25,7 +25,7 @@ The animated placeholder mark plays at launch. Each cold start opens Sign In. Us
 
 Everyone can switch between Shop owner and Buyer in Shop. Add or edit services and goods, enter pre-tax BIF prices and a percentage tax rate, and set availability. A disabled listing is hidden. An unavailable listing is visible but cannot be purchased. The Buyer tab shows your own enabled listings too. Use a different local account to simulate buying one of them. Each profile has a repeating weekly work schedule and a calendar. Orders simulate business events locally without transferring money.
 
-More includes Profile, Settings, in-app Notifications, Reports, History and Sign Out. New marketplace screens use English. Some navigation and request labels also support French. The test account includes fictional purchase history. New accounts start empty. A purchase with an invoice offers a PDF via the iOS Files picker or Android document picker. The sample invoice is not a fiscal document. The report download remains disabled.
+More includes Chats, Favorites, Settings, in-app Notifications, Reports, History and Sign Out. New marketplace screens use English. Some navigation and request labels also support French. The test account includes fictional purchase history. New accounts start empty. A purchase with an invoice offers a PDF via the iOS Files picker or Android document picker. The sample invoice is not a fiscal document. The report download remains disabled.
 
 Weekly begins Monday. Monthly begins on the first. Three and six months include the current partial calendar month and the preceding two or five months. Yearly means January 1 through today. The reporting day follows Bujumbura time. Tax rounds to whole BIF per line. Reports count completed checkout orders on the completion date. Standalone documents count on their issue date, including unpaid and partially paid documents. Payments update the outstanding balance. Credit notes reverse the amount, tax and withholding on the credit date. Drafts and undocumented orders are excluded.
 
@@ -62,7 +62,7 @@ Go to **Shop → Shop owner → Seller Wallet**. Choose All shops or an individu
 
 ## Invoices and receipts
 
-1. In More → Profile, enter contact details, an optional tax identification number (TIN), VAT registration, preferred document language and terms. A tax invoice requires both VAT registration and a nonblank TIN. Other sellers issue receipts. A business buyer can supply their TIN in the same profile.
+1. In the Profile tab, enter contact details, an optional tax identification number (TIN), VAT registration, preferred document language and terms. A tax invoice requires both VAT registration and a nonblank TIN. Other sellers issue receipts. A business buyer can supply their TIN in the same profile.
 2. Order payments automatically issue a paid document, including when the seller confirms cash. Refunds create linked credit notes. For these orders use the order's return actions. Shop → Shop owner → Invoices also lets the seller start a draft for a completed order with no document. The seeded demo account has a draft, an unbilled sale and examples of issued documents.
 3. Review the item, unit, discount, quantity, tax, due date, withholding and terms. Listing prices are before tax. A negotiated offer is an inclusive total. The linked listing supplies its tax rate when available. Issue allocates the next seller-specific number for that document type. R, T and C identify receipts, tax invoices and credits. The series continue across years.
 4. Record partial payments or settle the remaining balance. Issued content is locked. Issue a full credit note to cancel the original. The original and its payments remain available for reconciliation. A refund is separate.
@@ -82,7 +82,7 @@ The QR opens a Hafi link and checks the signed-in participant’s local record. 
 
 These are local demo builds for the simulators. Prices are illustrative. No remote accounts, server, SMS, push, payment processing or production signing is included.
 
-Run Native/test-ios.zsh to exercise the four iOS tabs and the buyer and shop workflow in a temporary in-memory session.
+Run Native/test-ios.zsh to exercise the five iOS tabs and the buyer and shop workflow in a temporary in-memory session.
 
 Shared/Marketplace.swift contains the shared marketplace, report intervals and order history. Account.swift and Commerce.swift present these in SwiftUI. Android/Bridge.swift provides the same operations for Android. For bridge tests, run swiftc Shared/*.swift Android/Bridge.swift Tests/AndroidFlow.swift -o .build/android-test && .build/android-test from Native.
 

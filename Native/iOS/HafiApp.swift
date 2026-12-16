@@ -53,7 +53,32 @@ struct HafiView: View {
     @Environment(\.colorScheme) var scheme
     @Environment(\.dynamicTypeSize) var typeSize
     @Environment(\.scenePhase) var phase
-    private let routes = ["ask","history","shop","more"]
+    @State private var profileIcon:UIImage?
+
+    // Template initials use the native tab tint. A photo retains its original colors.
+    private func makeProfileIcon() -> UIImage? {
+        let photo=market.shop.avatar?.image
+        let initials=market.me.initials
+        guard photo != nil || !initials.isEmpty else{return nil}
+        let bounds=CGRect(x:0,y:0,width:25,height:25)
+        let image=UIGraphicsImageRenderer(size:bounds.size).image { _ in
+            if let photo {
+                UIBezierPath(ovalIn:bounds).addClip()
+                let scale=max(bounds.width/photo.size.width,bounds.height/photo.size.height)
+                let w=photo.size.width*scale,h=photo.size.height*scale
+                photo.draw(in:CGRect(x:bounds.midX-w/2,y:bounds.midY-h/2,width:w,height:h))
+            }else{
+                UIColor.black.setStroke()
+                let circle=UIBezierPath(ovalIn:bounds.insetBy(dx:1,dy:1))
+                circle.lineWidth=1.8
+                circle.stroke()
+                let font=UIFont.systemFont(ofSize:initials.count==1 ? 13:10,weight:.bold)
+                let text=NSAttributedString(string:initials,attributes:[.font:font,.foregroundColor:UIColor.black])
+                text.draw(at:CGPoint(x:bounds.midX-text.size().width/2,y:bounds.midY-text.size().height/2))
+            }
+        }
+        return image.withRenderingMode(photo==nil ? .alwaysTemplate:.alwaysOriginal)
+    }
 
     private func t(_ a:String, _ b:String) -> String { desk.t(a,b) }
     private func send(_ action:String, _ i:Int = 0) {
@@ -72,7 +97,7 @@ struct HafiView: View {
     }
     private var selection: Binding<Int> {
         Binding(get:{ desk.tab },set:{ index in
-            if index != desk.tab { send(routes[index]) }
+            if index != desk.tab,Desk.tabRoutes.indices.contains(index) { send(Desk.tabRoutes[index]) }
         })
     }
     private func pushed(_ page:String, root:String) -> Binding<Bool> {
@@ -98,10 +123,20 @@ struct HafiView: View {
                 ShopHome(market:$market,buyer:$buyer,reply:{_ in nearby=true;send("history")})
                     .navigationDestination(isPresented:pushed("quote",root:"shop")) { quote }
             }.tabItem { Label(desk.tabs[2],systemImage:"storefront.fill") }.tag(2)
+            NavigationStack { ProfileEditor(market:$market) }
+                .tabItem {
+                    Label {
+                        Text(desk.tabs[3])
+                    } icon: {
+                        if let profileIcon {Image(uiImage:profileIcon)}
+                        else {Image(systemName:"person.circle")}
+                    }
+                }.tag(3)
             NavigationStack { more }
-                .tabItem { Label(desk.tabs[3],systemImage:"ellipsis") }.tag(3)
+                .tabItem { Label(desk.tabs[4],systemImage:"ellipsis") }.tag(4)
         }
         .tint(.hafi)
+        .task(id:[market.me.initials,market.shop.avatar?.file ?? ""]){ profileIcon=makeProfileIcon() }
         .sheet(item:$orderRoute){route in OrderSheet(market:$market,flow:route.flow)}
         .sheet(item:$responding){card in RespondView(market:$market,card:card)}
         .sheet(isPresented:$chatting){ChatsView(market:$market,selected:chatID)}
@@ -313,9 +348,6 @@ struct HafiView: View {
     private var more: some View {
         Form {
             Section {
-                NavigationLink { ProfileEditor(market:$market) } label:{
-                    Label {VStack(alignment:.leading){ Text(t("Profil","Profile")).font(.headline); Text(market.me.fullName).font(.subheadline).foregroundStyle(.secondary)}} icon:{Image(systemName:"person.crop.circle.fill").font(.title)}
-                }
                 Button{chatID=nil;chatting=true} label:{Label("Chats",systemImage:"bubble.left.and.bubble.right")}.badge(ChatService.unread(market))
                 NavigationLink {FavoritesView(market:$market)} label:{Label("Favorites",systemImage:"heart")}
                 NavigationLink { Alerts(market:$market) } label:{Label("Notifications",systemImage:"bell")}
@@ -336,7 +368,7 @@ struct HafiView: View {
                 LabeledContent(t("Version","Version"),value:"Hafi 1.0")
             } footer: {Text(t("Démo locale. Les données restent ici, sauf si vous partagez un message.","Local demo. Requests stay on this device unless you share a message."))}
             Button(t("Déconnexion","Sign Out"),role:.destructive,action:logout)
-        }.marketList($market).navigationTitle(desk.tabs[3])
+        }.marketList($market).navigationTitle(desk.tabs[4])
     }
     private var helpSheet: some View {
         NavigationStack {

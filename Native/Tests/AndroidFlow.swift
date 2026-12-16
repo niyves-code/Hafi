@@ -22,6 +22,29 @@ import Foundation
         try step("verify",0,["otp":Market.otp])
         let fresh=try step("register",0,["first":"Test","last":"User"])
         precondition(fresh["signed"] as! Bool)
+        precondition(fresh["tabs"] as? [String]==["Ask","Requests","Shop","Profile","More"])
+        precondition(fresh["initials"] as? String=="TU")
+        for (key,index) in [("ask",0),("history",1),("shop",2),("more",4)] {
+            let previous=try step(key)
+            if key=="more" {
+                let actions=(previous["blocks"] as! [[String:Any]]).compactMap{$0["action"] as? String}
+                precondition(!actions.contains("profile") && actions.contains("settings") && actions.contains("logout"))
+            }
+            let profile=try step("profile")
+            precondition(profile["tab"] as? Int==3 && profile["route"] as? String=="profile")
+            precondition((profile["blocks"] as! [[String:Any]]).contains{$0["kind"] as? String=="calendar"})
+            let back=try step("back")
+            precondition(back["tab"] as? Int==index && back["route"] as? String==previous["route"] as? String)
+        }
+        try step("ask")
+        try step("profile")
+        let withAvatar=try step("attached",0,["result":"portrait.jpg"])
+        precondition(withAvatar["avatar"] as? String=="portrait.jpg")
+        let clearedAvatar=try step("removePhoto")
+        precondition(clearedAvatar["avatar"] as? String=="")
+        let afterEdit=try step("saveProfile",0,["first":"Alex"])
+        precondition(afterEdit["tab"] as? Int==0 && afterEdit["initials"] as? String=="AU")
+        print("Five tabs, initials, calendar, Profile save, More menu and Back passed.")
         try step("shop");try step("add")
         let generated=try step("generate",0,["name":"Window repair"])
         let labels=generated["blocks"] as! [[String:Any]]

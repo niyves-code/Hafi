@@ -101,6 +101,11 @@ struct Member: Codable, Equatable {
     var bookmarks:Set<Int>?, favorites:Set<Int>?
     var notifications = true
     var branches:[WalletService.Shop]?
+    var initials:String {
+        [first,last].compactMap { name in
+            name.trimmingCharacters(in:.whitespacesAndNewlines).first.map { String($0).uppercased() }
+        }.joined()
+    }
     var fullName:String {[first,middle,last].filter{!$0.isEmpty}.joined(separator:" ")}
 }
 

@@ -59,8 +59,8 @@ public class AccessRunner extends Instrumentation {
     }
     void navigation() throws Exception {
         HafiNavigationBar bar=a.navigation;
-        if(bar.getChildCount()!=4)throw new AssertionError("expected four tabs");
-        for(int i:new int[]{1,2,3,0}){
+        if(bar.getChildCount()!=5)throw new AssertionError("expected five tabs");
+        for(int i:new int[]{1,2,3,4,0}){
             final View tab=bar.getChildAt(i);
             runOnMainSync(tab::performClick);
             SystemClock.sleep(350);waitForIdleSync();
@@ -70,7 +70,14 @@ public class AccessRunner extends Instrumentation {
                 throw new AssertionError("navigation target "+i);
             if(i==1 && tab.getContentDescription().toString().contains(","))
                 throw new AssertionError("My Asks did not clear the responses badge");
-            check(new String[]{"core","core","shop","more"}[i]);
+            check(new String[]{"core","core","shop","profile","more"}[i]);
+            if(i==3)find("month","");
+            if(i==4){
+                JSONArray blocks=a.view.getJSONArray("blocks");
+                for(int n=0;n<blocks.length();n++)
+                    if("profile".equals(blocks.getJSONObject(n).optString("action")))throw new AssertionError("Profile in More");
+                find("settings","");
+            }
             int[] nav=new int[2],pane=new int[2];
             bar.getLocationOnScreen(nav);a.scroll.getLocationOnScreen(pane);
             if(pane[1]+a.scroll.getHeight()>nav[1])throw new AssertionError("navigation covers content");
@@ -78,6 +85,10 @@ public class AccessRunner extends Instrumentation {
             runOnMainSync(tab::performClick);
             SystemClock.sleep(450);waitForIdleSync();
             if(original!=a.scroll || original.getScrollY()!=0)throw new AssertionError("tab reselect "+i);
+            if(i==3){
+                back("shop");
+                if(!bar.getChildAt(2).isSelected())throw new AssertionError("Back from Profile");
+            }
         }
         if(!HafiNavigationBar.count(0).isEmpty() || !HafiNavigationBar.count(99).equals("99")
                 || !HafiNavigationBar.count(100).equals("99+"))throw new AssertionError("badge formatting");
@@ -145,7 +156,7 @@ public class AccessRunner extends Instrumentation {
             go("o.retry","orders/pay");back("orders/checkout");back("details");
             open("reviews","","reviews");back("details");back("shop");
             go("more","more");
-            for(String k:new String[]{"profile","alerts","settings","historyBills","reports","favorites","chats"}){
+            for(String k:new String[]{"alerts","settings","historyBills","reports","favorites","chats"}){
                 go(k,k);
                 if(k.equals("reports"))for(int p=0;p<5;p++){act("period",p);check(k);}
                 if(k.equals("alerts"))go("refresh","alerts");

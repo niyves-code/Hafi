@@ -16,7 +16,7 @@ import android.view.animation.PathInterpolator;
 import android.widget.LinearLayout;
 import org.json.JSONArray;
 
-/** Four persistent Android tabs. The activity replaces only the content above them. */
+/** Five persistent Android tabs. The activity replaces only the content above them. */
 final class HafiNavigationBar extends LinearLayout {
     static final class Colors {
         final int surface, divider, selected, neutral, pill, accent, ripple, badge, onBadge;
@@ -34,7 +34,11 @@ final class HafiNavigationBar extends LinearLayout {
     }
 
     interface Listener { void select(int index, boolean again); }
-    private static final int COUNT = 4;
+    private static final int COUNT = 5;
+    private String initials="",photoFile="";
+    private Bitmap photo;
+    private final Rect crop=new Rect();
+    private final RectF avatarBounds=new RectF(1,1,23,23);
     private final Tab[] tabs = new Tab[COUNT];
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final ArgbEvaluator blend = new ArgbEvaluator();
@@ -85,11 +89,27 @@ final class HafiNavigationBar extends LinearLayout {
         return number<=0 ? "" : number>99 ? "99+" : Integer.toString(number);
     }
 
+    void setProfile(String letters,String file) {
+        initials=letters;
+        if(file.equals(photoFile))return;
+        photoFile=file;
+        photo=null;
+        if(file.isEmpty() || file.contains("/"))return;
+        BitmapFactory.Options options=new BitmapFactory.Options();
+        options.inSampleSize=4;
+        photo=BitmapFactory.decodeFile(getContext().getFileStreamPath(file).getPath(),options);
+        if(photo!=null){
+            int size=Math.min(photo.getWidth(),photo.getHeight());
+            int left=(photo.getWidth()-size)/2,top=(photo.getHeight()-size)/2;
+            crop.set(left,top,left+size,top+size);
+        }
+    }
+
     void update(JSONArray labels,int next,int responses,int chats,boolean english) {
         for(int i=0;i<COUNT;i++) {
             Tab tab=tabs[i];
             tab.label=labels.optString(i);
-            int number=i==1 ? responses : i==3 ? chats : 0;
+            int number=i==1 ? responses : i==4 ? chats : 0;
             tab.badge=count(number);
             String suffix=i==1 ? (english?" new responses":" nouvelles réponses")
                                : (english?" unread chat messages":" messages non lus");
@@ -182,8 +202,17 @@ final class HafiNavigationBar extends LinearLayout {
             c.translate(x,dp(26));
             c.scale(scale,scale);
             c.translate(-12,-12);
-            if (progress<1) icon(c,false,1-progress);
-            if (progress>0) icon(c,true,progress);
+            if(index==3 && photo!=null){
+                path.rewind();
+                path.addOval(avatarBounds,Path.Direction.CW);
+                c.clipPath(path);
+                ink.setAlpha(255);
+                ink.setFilterBitmap(true);
+                c.drawBitmap(photo,crop,avatarBounds,ink);
+            }else{
+                if (progress<1) icon(c,false,1-progress);
+                if (progress>0) icon(c,true,progress);
+            }
             c.restore();
 
             ink.setStyle(Paint.Style.FILL);
@@ -254,6 +283,25 @@ final class HafiNavigationBar extends LinearLayout {
                     c.drawPath(path,ink);
                     ink.setColor(detail);ink.setAlpha(Math.round(alpha*255));
                     c.drawRect(9.5f,15,14.5f,filled?22:21,ink);
+                    break;
+                case 3: // Profile
+                    if(initials.isEmpty()){
+                        c.drawCircle(12,7.5f,4,ink);
+                        path.moveTo(3.5f,21);
+                        path.cubicTo(3.5f,12,20.5f,12,20.5f,21);
+                        if(filled)path.close();
+                        c.drawPath(path,ink);
+                    }else{
+                        ink.setStrokeWidth(1.6f);
+                        c.drawCircle(12,12,10.5f,ink);
+                        ink.setStyle(Paint.Style.FILL);
+                        ink.setColor(detail);ink.setAlpha(Math.round(alpha*255));
+                        ink.setTypeface(bold);
+                        ink.setTextSize(initials.length()==1 ? 12 : 9.5f);
+                        float width=ink.measureText(initials);
+                        if(width>16)ink.setTextSize(ink.getTextSize()*16/width);
+                        c.drawText(initials,12,12-(ink.ascent()+ink.descent())/2,ink);
+                    }
                     break;
                 default: // More
                     c.drawCircle(12,12,9.6f,ink);

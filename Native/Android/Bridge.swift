@@ -37,10 +37,10 @@ private struct Screen: Codable {
     var core:Desk {get{market.desk} set{market.desk=newValue}}
     var tab:Int {
         if ["chat","chats","nearby","response"].contains(page){return 1}
-        if page=="favorites"{return 3}
+        if page=="profile"{return 3}
         if page=="core" {return core.tab}
-        if ["profile","historyBills","reports","invoice"].contains(page) {return origin=="more" ? 3:2}
-        return ["more","alerts","settings"].contains(page) ? 3:2
+        if ["historyBills","reports","invoice"].contains(page) {return origin=="more" ? 4:2}
+        return ["more","alerts","settings","favorites"].contains(page) ? 4:2
     }
     var back:String {
         if returning {return "pop"}
@@ -131,16 +131,18 @@ private struct Screen: Codable {
         b.append(Block("note","Local demo · Responses are simulated"))
         return b
     }
+    private mutating func restorePrevious() -> Bool {
+        guard returning,let p=trail.popLast() else{return false}
+        page=p.page;core.page=p.corePage;core.current=p.current;selected=p.selected
+        draft=p.draft;thread=p.thread;flow=p.flow;billID=p.billID
+        returnToOrder=p.returnToOrder;restoreOffset=p.offset;error=""
+        return true
+    }
     mutating func navigate(_ key:String,_ index:Int,_ fields:[String:String]){
         var inputs=fields
         let offset=Int(inputs.removeValue(forKey:"scrollY") ?? "") ?? 0
         restoreOffset=nil
-        if key=="back",returning,let p=trail.popLast() {
-            page=p.page;core.page=p.corePage;core.current=p.current;selected=p.selected
-            draft=p.draft;thread=p.thread;flow=p.flow;billID=p.billID
-            returnToOrder=p.returnToOrder;restoreOffset=p.offset;error=""
-            return
-        }
+        if key=="back",restorePrevious(){return}
         if ["ask","shop","history","more","again","logout"].contains(key){trail=[]}
         let links=[
             "chats","openRoom","chat","problem","chatOrder","askOrder","purchase","pick","acceptOffer",
@@ -249,7 +251,8 @@ private struct Screen: Codable {
         case "saveProfile":
             guard !names[0].isEmpty,!names[2].isEmpty,!text("name").isEmpty else {error="Enter first, last and shop names.";return}
             market.shop.billing=BillingProfile(phone:text("phone"),address:text("addressLine"),tin:text("tin"),terms:text("terms"),vat:profileVat,french:profileFrench)
-            market.me.first=names[0];market.me.middle=names[1];market.me.last=names[2];market.shop.name=text("name");page=origin
+            market.me.first=names[0];market.me.middle=names[1];market.me.last=names[2];market.shop.name=text("name")
+            if !restorePrevious(){page=origin}
         case "shopArea":market.shop.area=core.zones[index]
         case "weekday":market.shop.toggle(index)
         case "notifications":market.me.notifications.toggle()
@@ -507,10 +510,9 @@ private struct Screen: Codable {
             field("Six-digit code","otp");button("Verify code","verify")
         case "names":hero("Your name","Your buyer and provider profile");person();button("Continue","register")
         case "more":
-            hero(core.tabs[3],market.me.fullName)
+            hero(core.tabs[4],market.me.fullName)
             row("Favorites","Saved and bookmarked shops","favorites")
             row("Chats","Messages and price offers","chats")
-            row("Profile",market.shop.name+" · Working calendar","profile")
             row("Notifications",market.me.notifications ? "Activity enabled":"Off","alerts")
             row("Settings","Language and pickup area","settings")
             row("History & invoices","View purchases and download PDFs","historyBills")
@@ -532,7 +534,7 @@ private struct Screen: Codable {
             choice("Pickup area","area",core.zones,core.area)
             toggle("In-app notifications","notifications",market.me.notifications)
         case "profile":
-            hero("Profile",market.me.identity)
+            hero(core.tabs[3],market.me.identity)
             if let avatar=market.shop.avatar {b.append(Block("photos","","","removePhoto",[avatar.file]))}
             else {b.append(Block("tools","","","listing"))}
             field("Shop or provider name","name");choice("Shop area","shopArea",core.zones,core.zones.firstIndex(of:market.shop.area) ?? 0)
@@ -712,6 +714,7 @@ private struct Display: Encodable {
     let unread:Int
     let state:Desk
     let tabs:[String]
+    let initials:String,avatar:String
     let tab:Int
     let blocks:[Block]
     let message:String
@@ -747,7 +750,10 @@ public func hafi(_ state: UnsafePointer<CChar>, _ action: UnsafePointer<CChar>, 
     }
     guard let session=try? enc.encode(ui),let store=try? enc.encode(ui.market) else{return nil}
     let alerts=ui.signed && viewer==ui.market.current && ui.market.me.notifications ? ui.market.orderNotices.prefix(max(0,ui.market.orderNotices.count-notices)).filter{$0.user==viewer}:[]
-    let model=Display(restoreOffset:ui.restoreOffset,progress:ui.page=="orders" && ui.flow.page=="processing",orderPage:ui.page=="orders" ? ui.flow.page:"",alerts:alerts,unread:ui.signed ? ChatService.unread(ui.market):0,state:ui.core,tabs:ui.core.tabs,tab:ui.tab,blocks:ui.blocks,message:ui.core.message,signed:ui.signed,back:ui.back,route:ui.page,invoice:ui.pdf,dueAmount:ui.bill?.amount ?? 0,session:String(decoding:session,as:UTF8.self),storage:String(decoding:store,as:UTF8.self))
+    let model=Display(restoreOffset:ui.restoreOffset,progress:ui.page=="orders" && ui.flow.page=="processing",orderPage:ui.page=="orders" ? ui.flow.page:"",alerts:alerts,unread:ui.signed ? ChatService.unread(ui.market):0,state:ui.core,tabs:ui.core.tabs,
+        initials:ui.signed ? ui.market.me.initials:"",
+        avatar:ui.signed ? (ui.market.shop.avatar?.file ?? ""):"",
+        tab:ui.tab,blocks:ui.blocks,message:ui.core.message,signed:ui.signed,back:ui.back,route:ui.page,invoice:ui.pdf,dueAmount:ui.bill?.amount ?? 0,session:String(decoding:session,as:UTF8.self),storage:String(decoding:store,as:UTF8.self))
     guard let bytes=try? enc.encode(model) else{return nil}
     return strdup(String(decoding:bytes,as:UTF8.self))
 }
