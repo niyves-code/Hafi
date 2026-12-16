@@ -197,3 +197,70 @@ extension Market {
         }
     }
 }
+
+extension Market {
+    // App preview fixtures use the same transitions as a real checkout.
+    mutating func installOrderSamples(now:Double=OrderService.now) {
+        guard seedVersion==5, members.first?.identity==Self.email else{return}
+        let ids=[0]+members.indices.filter{members[$0].identity.isEmpty}
+        guard ids.count>=13 else{return}
+        let viewer=current,oldCart=basket
+        defer{current=viewer;basket=oldCart;seedVersion=6}
+        basket=[]
+        for (n,id) in ids.enumerated() {
+            if members[id].profile.deliveryFee==nil {members[id].profile.deliveryFee=1500+(n%3)*500}
+            if [0,5,6].contains(n) {
+                members[id].profile.rideFee=n==5 ? 6000:3000
+                members[id].profile.vehicle=n==5 ? "Car":"Motorcycle"
+            }
+        }
+        var elapsed=Double(3600)
+        func seed(_ m:inout Market,_ buyer:Int,_ seller:Int,_ service:Bool,_ method:Tender,_ delivery:Delivery,_ steps:[String],rider:Int=6) {
+            let customer=ids[buyer],vendor=ids[seller]
+            m.current=customer
+            guard let listing=m.members[vendor].profile.listings.first(where:{$0.service==service && $0.enabled && $0.available}) else{return}
+            if !service {OrderService.change(&m,vendor,listing.id,1)}
+            guard var o=OrderService.checkout(m,seller:vendor,service:service ? listing.id:nil) else{return}
+            elapsed-=100
+            let t=now-elapsed
+            o.sample=true;o.delivery=delivery;o.payment.method=method
+            o.address="Kinama · Avenue du Marché, 12"
+            if service {o.slot=OrderService.slots(m,vendor,now:t).first}
+            if delivery == .seller {o.fee=m.members[vendor].profile.deliveryFee ?? 0}
+            if delivery == .rider {o.rider=ids[rider];o.fee=m.members[ids[rider]].profile.rideFee ?? 0}
+            guard OrderService.submit(&m,o,approved:true,now:t)==nil else{return}
+            for (i,step) in steps.enumerated() {
+                if ["job","pickup"].contains(step) {m.current=ids[rider]}
+                else if ["cancel","return","confirm","dispute"].contains(step) {m.current=customer}
+                else if step=="advance" && delivery == .rider && m.trades[0].stage == .transit {m.current=ids[rider]}
+                else {m.current=vendor}
+                _=OrderService.act(&m,o.id,step,reason:"Item arrived damaged",now:t+Double(i+1)*8)
+            }
+        }
+        let first=["accept"],prep=first+["advance"],moving=prep+["advance"],finish=moving+["advance"]
+        seed(&self,0,11,false,.cash,.pickup,[])
+        seed(&self,0,10,false,.lumi,.seller,first)
+        seed(&self,0,1,false,.card,.pickup,prep)
+        seed(&self,0,11,false,.cash,.pickup,moving)
+        seed(&self,0,10,false,.eco,.rider,prep+["job","pickup"])
+        seed(&self,0,2,true,.lumi,.visit,first)
+        seed(&self,0,7,true,.card,.visit,moving)
+        seed(&self,0,2,true,.eco,.visit,finish+["confirm"])
+        seed(&self,0,11,false,.lumi,.seller,finish+["confirm"])
+        seed(&self,0,11,false,.cash,.seller,["cancel"])
+        seed(&self,0,10,false,.card,.pickup,finish+["return","approve"])
+        seed(&self,0,10,false,.eco,.seller,finish+["return"])
+        seed(&self,0,3,true,.lumi,.visit,finish+["dispute"])
+        seed(&self,0,7,true,.card,.visit,finish)
+        seed(&self,0,10,false,.eco,.rider,prep+["job","pickup","advance"])
+        seed(&self,0,1,true,.lumi,.visit,[])
+        seed(&self,5,0,false,.lumi,.seller,finish+["return"])
+        seed(&self,6,0,true,.card,.visit,finish+["confirm"])
+        seed(&self,4,0,false,.cash,.pickup,moving)
+        seed(&self,5,0,true,.eco,.visit,prep)
+        seed(&self,3,0,false,.cash,.seller,[])
+        seed(&self,2,0,true,.lumi,.visit,[])
+        seed(&self,4,11,false,.eco,.rider,prep,rider:0)
+        seed(&self,3,10,false,.card,.rider,prep+["job","pickup"],rider:0)
+    }
+}

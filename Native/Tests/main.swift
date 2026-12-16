@@ -220,8 +220,15 @@ precondition(opportunity.area=="Kinama")
 let response=ChatService.respond(&direct,opportunity,price:12000,slot:ChatService.slots(direct.shop)[0],text:"Available today")!
 direct.current=customer
 precondition(ChatService.accept(&direct,response))
-direct.recordPickup(direct.desk.selected!)
-direct.desk.perform("collect")
+var booked=direct.trades[0]
+precondition(booked.ask != nil && booked.placed==nil && booked.thread==response && direct.documents.allSatisfy{$0.seller != merchant})
+booked.slot=OrderService.slots(direct,merchant).first
+precondition(OrderService.submit(&direct,booked,approved:true)==nil)
+precondition(!OrderService.act(&direct,booked.id,"accept"))
+direct.current=merchant
+for step in ["accept","advance","advance","advance"] {precondition(OrderService.act(&direct,booked.id,step))}
+direct.current=customer
+precondition(OrderService.act(&direct,booked.id,"confirm"))
 precondition(direct.rate(direct.purchases[0].id,shop:5,service:5))
 direct.current=merchant
 precondition(direct.stars(merchant).count==1 && direct.stars(merchant,item:direct.shop.listings[0].id).count==1)
@@ -275,7 +282,7 @@ precondition(InvoiceService.problem(&books,issuedBill.id) != nil)
 books.current=1
 precondition(InvoiceService.verify(books,issuedBill.link)==nil && InvoiceService.problem(&books,issuedBill.id)==nil)
 let acceptedDraft=direct.documents.first{$0.seller==merchant}!
-precondition(acceptedDraft.state == .draft && acceptedDraft.number==nil && acceptedDraft.total==12000)
+precondition(acceptedDraft.state == .paid && acceptedDraft.number != nil && acceptedDraft.total==12000)
 precondition(InvoiceService.manual(&direct,order:direct.records[0].id)==nil)
 print("Invoice access, numbering, confirmation, split payments, locking, credits, report dates and verification passed.")
 
@@ -289,3 +296,51 @@ let sellerFilter=incoming.first{$0.balance>0 && $0.date==end}!.seller
 let filteredBills=InvoiceService.list(books,sales:false,filter:BillFilter(status:6,seller:sellerFilter,from:end-30,through:end))
 precondition(!filteredBills.isEmpty && filteredBills.allSatisfy{$0.seller==sellerFilter})
 precondition(filteredBills.allSatisfy{$0.balance>0 && $0.date>=end-30 && $0.date<=end})
+
+var orders=Market()
+orders.installOrderSamples()
+let allStages=Set(orders.trades.flatMap{$0.events.map{$0.stage}})
+precondition(allStages==Set(OrderStage.allCases))
+precondition(Set(orders.trades.map{$0.payment.method})==Set(Tender.allCases))
+precondition(orders.trades.contains{$0.rider==0 && $0.riderAccepted})
+precondition(orders.trades.allSatisfy{$0.payment.method == .cash || $0.bill != nil})
+precondition(NotificationService.inbox(orders).allSatisfy{$0.user==orders.current})
+precondition(NotificationService.inbox(orders).contains{$0.sms})
+let serviceOrder=orders.trades.first{$0.stage == .done && $0.buyer==0}!
+let deliveredAt=serviceOrder.delivered!
+var expired=orders
+OrderService.reconcile(&expired,now:deliveredAt+OrderConfig.release)
+precondition(expired.trades.first{$0.id==serviceOrder.id}!.payment.state == .released)
+precondition(expired.trades.contains{$0.stage == .disputed && $0.payment.state == .disputed})
+precondition(expired.trades.contains{$0.stage == .requested && $0.payment.state == .held})
+let unpaid=orders.trades.first{$0.waiting && $0.payment.state == .held}!
+let late=expired.trades.first{$0.id==unpaid.id}!
+precondition(late.stage == .refunded && late.credit != nil)
+let complaint=orders.trades.first{$0.stage == .requested && $0.buyer==0}!
+orders.current=complaint.seller
+precondition(!OrderService.act(&orders,complaint.id,"refuse"))
+precondition(OrderService.act(&orders,complaint.id,"refuse",reason:"Missing photo"))
+orders.current=0
+precondition(OrderService.act(&orders,complaint.id,"dispute"))
+precondition(!OrderService.act(&orders,complaint.id,"confirm"))
+let cashJob=orders.trades.first{$0.seller==0 && $0.stage == .ready}!
+precondition(!OrderService.act(&orders,cashJob.id,"advance"))
+precondition(OrderService.act(&orders,cashJob.id,"cash"))
+precondition(!OrderService.act(&orders,cashJob.id,"cash"))
+precondition(OrderService.act(&orders,cashJob.id,"advance"))
+precondition(orders.trades.first{$0.id==cashJob.id}!.payment.state == .received)
+let product=orders.members[11].profile.listings.first!
+let count=product.remaining
+precondition(OrderService.change(&orders,11,product.id,2))
+var basketOrder=OrderService.checkout(orders,seller:11)!
+basketOrder.payment.method = .card
+precondition(OrderService.submit(&orders,basketOrder,approved:false) != nil)
+precondition(OrderService.cart(orders).count==1 && orders.members[11].profile.listings[0].remaining==count)
+precondition(OrderService.submit(&orders,basketOrder,approved:true)==nil)
+precondition(OrderService.submit(&orders,basketOrder,approved:true) != nil)
+precondition(orders.members[11].profile.listings[0].remaining==count-2 && OrderService.cart(orders).isEmpty)
+precondition(OrderService.act(&orders,basketOrder.id,"cancel"))
+precondition(orders.members[11].profile.listings[0].remaining==count)
+precondition(!OrderService.act(&orders,basketOrder.id,"cancel"))
+precondition(!PaymentService.options(.rider).contains(.cash) && !PaymentService.options(.visit).contains(.cash))
+print("Order stages, seller and rider actions, refunds, escrow deadlines, disputes, cash, stock, cart and notifications passed.")
