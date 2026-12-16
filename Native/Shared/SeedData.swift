@@ -3,7 +3,7 @@ import Foundation
 // The only fixture source. Replace this bootstrap when accounts come from the server.
 extension Market {
     mutating func installSeeds(today:Int=Days.today) {
-        defer {installReviews(today);installChats(today)}
+        defer {installReviews(today);installChats(today);installDocuments(today)}
         guard seedVersion == nil else{return}
         let daily=Array(0...6), weekdays=Array(0...4), regular=Array(0...5)
         func item(_ name:String,_ summary:String,_ price:Int,_ rate:Int=0,goods:Bool=false,disabled:Bool=false)->Listing {
@@ -12,20 +12,20 @@ extension Market {
         func shop(_ name:String,_ area:String,_ days:[Int],_ stars:Double,_ km:Double,_ listings:[Listing])->Provider {
             Provider(name:name,area:area,days:days,listings:listings,stars:stars,km:km)
         }
-        let tap=item("Tap repair","Leak check and washer fitting",15000,1800)
+        let tap=item("Tap repair","Leak check and washer fitting",15000,TaxConfig.defaultVAT)
         let elbow=item("PVC elbow 25 mm","Right angle pipe fitting",3000,goods:true)
         let mine=shop("Atelier Ndayizeye","Kinama",regular,4.8,0.6,[
             tap,elbow,item("Socket installation","One wall outlet and safety check",19000,1000),
             item("Motorbike transport","Short ride within Kinama",3000),
             item("Phone data bundle","One day of mobile data",1500,disabled:true)])
         let shops=[
-            shop("Aline Niyonkuru","Kinama",regular,4.7,0.8,[item("Tap repair","Kitchen or bathroom tap repair",14000,1800),item("PVC elbow 25 mm","Pipe fitting for a sink",2700,goods:true)]),
+            shop("Aline Niyonkuru","Kinama",regular,4.7,0.8,[item("Tap repair","Kitchen or bathroom tap repair",14000,TaxConfig.defaultVAT),item("PVC elbow 25 mm","Pipe fitting for a sink",2700,goods:true)]),
             shop("Jean Ndayishimiye","Kamenge",weekdays,4.9,2.1,[item("Electrician · Socket repair","Repair one wall socket",22000,1000)]),
-            shop("Bella Irakoze","Asiatique",[0,2,3,4,5],4.6,3.2,[item("Phone screen replacement","Install and test a new screen",34000,1800)]),
+            shop("Bella Irakoze","Asiatique",[0,2,3,4,5],4.6,3.2,[item("Phone screen replacement","Install and test a new screen",34000,TaxConfig.defaultVAT)]),
             shop("Chantal Ntahombaye","Kinama",daily,4.8,0.4,[item("Electrician · Outlet repair","Inspect and repair a faulty outlet",17500,1000)]),
             shop("Eric Manirakiza","Ngagara",regular,4.3,2.7,[item("Taxi transport","Ride for up to three passengers",12000)]),
             shop("Diane Nizigiyimana","Kinama",daily,4.9,0.7,[item("Moto transport","One local trip",3500)]),
-            shop("Garage Hakizimana","Kamenge",regular,4.5,1.9,[item("Mechanic · Engine check","Motorcycle diagnostics",18000,1800)]),
+            shop("Garage Hakizimana","Kamenge",regular,4.5,1.9,[item("Mechanic · Engine check","Motorcycle diagnostics",18000,TaxConfig.defaultVAT)]),
             shop("Claude Nduwayo","Ngagara",daily,4.9,1.5,[item("Mechanic · Motorbike repair","Brake inspection and adjustment",14000,1000)]),
             shop("Divine Uwimana","Kinama",daily,4.8,0.3,[item("Lumitel data bundle","Mobile data activation",2000),item("Airtime","Phone credit top-up",1000)]),
             shop("Quincaillerie Mugisha","Kamenge",regular,4.6,1.4,[item("Cement 50 kg","One sealed bag of cement",48000,1800,goods:true),item("PVC elbow 25 mm","Water pipe fitting",3100,goods:true)]),
@@ -142,5 +142,57 @@ extension Market {
             members[0].desk.orders[j].quotes[0].messages=[ChatMessage(sender:seller,body:entry.1,time:now-Double(360+i*2700),read:i==2)]
         }
         seedVersion=4
+    }
+
+    private mutating func installDocuments(_ today:Int) {
+        guard seedVersion==4 else{return}
+        let saved=current
+        defer {current=saved;seedVersion=5}
+        let ids=members.indices.filter{$0==0 || members[$0].identity.isEmpty}
+        guard ids.count>=13 else{return}
+        for (n,i) in ids.enumerated() {
+            let vat=[0,1,2,3,4,7,8,10].contains(n)
+            var p=BillingProfile()
+            p.vat=vat;p.tin=vat ? "DEMO-\(100000+n)":""
+            p.phone="+257 00 00 "+String(format:"%04d",n)
+            p.address=members[i].profile.area+", Bujumbura"
+            p.french=n==3 || n==9
+            p.terms=p.french ? "Merci de votre confiance.":"Thank you for choosing our shop."
+            members[i].profile.billing=p
+        }
+        // Rebuild historical issued snapshots once, oldest first.
+        for order in records.sorted(by:{$0.date<$1.date}) where order.cancelled != true && members.indices.contains(order.seller) && (order.issued || order.sample) {
+            current=order.seller
+            guard let id=InvoiceService.manual(&self,order:order.id,today:order.date) else{continue}
+            let age=Days.parts(today).month-Days.parts(order.date).month+(Days.parts(today).year-Days.parts(order.date).year)*12
+            let method=PayMethod.allCases[abs(age)%PayMethod.allCases.count]
+            InvoiceService.issue(&self,id,method:method,due:order.date+14,today:order.date)
+            if age%4 != 0 || order.seller==0 {
+                InvoiceService.pay(&self,id,amount:age%4==1 ? order.total/2:order.total,method:method,today:order.date)
+            }
+            if order.sample && age==8 {InvoiceService.credit(&self,id,today:order.date)}
+        }
+        current=0
+        let rate=TaxConfig.defaultVAT
+        let lines=[BillLine(name:"Electrical repair",quantity:1,unit:"service",price:60000,discount:0,rate:rate),
+                   BillLine(name:"Wall socket",quantity:2,unit:"item",price:15000,discount:0,rate:rate)]
+        let seller=ids[2]
+        let fixture=Record(id:"DEMO-BI-01",buyer:0,seller:seller,provider:members[seller].profile.name,area:"Kamenge",item:"Electrical repair and sockets",date:Days.start(today,-3),amount:90000,tax:TaxConfig.tax(90000,rate),issued:true,sample:true,category:"Electrical",billingLines:lines)
+        records.append(fixture)
+        current=seller
+        if let id=InvoiceService.manual(&self,order:fixture.id,today:fixture.date){
+            InvoiceService.issue(&self,id,method:.mobile,terms:"Three-month warranty on parts.",today:fixture.date)
+            InvoiceService.pay(&self,id,amount:fixture.total,method:.mobile,today:fixture.date)
+        }
+        current=0
+        for (n,buyer) in [ids[3],ids[4],ids[5]].enumerated(){
+            var order=fixture
+            order.id="DEMO-SALE-\(n)";order.seller=0;order.provider=shop.name;order.buyer=buyer
+            order.date=today-n;order.issued=false
+            records.append(order)
+            if n<2,let id=InvoiceService.manual(&self,order:order.id,today:order.date),n==1 {
+                InvoiceService.issue(&self,id,method:.mobile,today:order.date)
+            }
+        }
     }
 }

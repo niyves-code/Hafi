@@ -171,7 +171,8 @@ extension AIService {
             guard compatible(draft.query,with:item.name,category:draft.category) else{continue}
             let wait=item.available ? (0..<7).first{p.open(today+$0)} ?? 7 : 7
             let available=wait==0 ? "Today" : wait==7 ? "Unavailable":Days.text(today+wait)
-            let cost=item.total*draft.count
+            let invoiceLine=BillLine(item,quantity:draft.count)
+            let cost=invoiceLine.total
             let records=prior.filter{$0.seller==seller}
             let best=records.first{$0.cancelled != true && ($0.rating ?? 0)>=RankingConfig.good}
             var reasons=[String](), warnings=[String]()
@@ -191,7 +192,7 @@ extension AIService {
             var score=base-min(C.maxPricePenalty,Double(cost)/C.priceScale)
             score += (near ? C.sameArea:0)+(best == nil ? 0:C.repeatBuyer)-Double(warnings.count)*C.caution
             if let min=Int(draft.low),cost<min {score-=C.underMinimum}
-            let q=Quote(shop:p.name,total:cost,minutes:wait*1440,listingID:item.id,seller:seller,km:p.km,availability:available,tax:item.tax*draft.count,reason:reasons.joined(separator:" · "))
+            let q=Quote(shop:p.name,total:cost,minutes:wait*1440,listingID:item.id,seller:seller,km:p.km,availability:available,tax:invoiceLine.tax,reason:reasons.joined(separator:" · "))
             result.append(Match(quote:q,score:score,days:wait,warning:warnings.isEmpty ? nil:warnings.joined(separator:" · ")))
         }
         var seen=Set<Int>()
@@ -243,7 +244,7 @@ extension Market {
         let priorStart=period==0 ? start-7:Days.start(start,-length)
         let end=min(start-1,priorStart+currentReport.range.count-1)
         let range=priorStart...end
-        let prior=Summary(range:range,entries:records.filter{range.contains($0.date) && $0.cancelled != true && (sales ? $0.seller:$0.buyer)==current})
+        let prior=Summary(range:range,entries:InvoiceService.entries(self,range,sales:sales))
         return AIService.summary(currentReport,previous:prior,sales:sales)
     }
 }

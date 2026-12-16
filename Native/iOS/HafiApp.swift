@@ -57,6 +57,11 @@ struct HafiView: View {
     private func send(_ action:String, _ i:Int = 0) {
         editing = false
         copied = false
+        if action=="pick" {
+            InvoiceService.accepted(&market,order:desk.current,quote:i)
+            return
+        }
+        if (action=="undo" || action=="close") && !InvoiceService.withdraw(&market){return}
         if action=="collect", let request=desk.selected,request.collected==nil {market.recordPickup(request)}
         if action=="reply" {buyer=false}
         desk.perform(action,value:i,provider:market.shop)
@@ -244,11 +249,11 @@ struct HafiView: View {
                     }
                 } else if r.collected==nil {
                     actionRow(t("Terminer","Mark completed"),icon:"checkmark",action:"collect")
-                    Section { Button(t("Revoir les offres","Review quotes")){send("undo")} } footer:{
+                    Section { if InvoiceService.canReopen(market,r){Button(t("Revoir les offres","Review quotes")){send("undo")}}else{Text("Document issued · Contact the seller for corrections.")} } footer:{
                         Text(t("Vérifiez avant de payer.","Check the work or goods before paying."))
                     }
                 }
-                if r.collected == nil {
+                if r.collected == nil && InvoiceService.canReopen(market,r) {
                     Button(t("Fermer sans achat","Close without purchase"),role:.destructive){closeRequest=true}
                 } else {actionRow(t("Nouvelle demande","New request"),icon:"plus",action:"ask")}
             }.navigationTitle(r.pending ? t("Offres locales","Local quotes") : status(r)).navigationBarTitleDisplayMode(.inline)

@@ -44,6 +44,8 @@ enum Days {
 struct Listing: Codable, Equatable, Identifiable {
     var id = UUID().uuidString
     var name = "", summary = "", details = ""
+    var unit:String?,discount:Int?
+    var saleUnit:String {unit?.isEmpty==false ? unit!:(service ? "service":"item")}
     var price = 0, rate = 0 // BIF and basis points
     var service = true, available = true, enabled = true
     var photo:Attachment?
@@ -51,8 +53,9 @@ struct Listing: Codable, Equatable, Identifiable {
     var kind: String {service ? "Service" : "Goods"}
     var status:String { !enabled ? "Disabled" : available ? "Available" : "Unavailable" }
     var percent:String {rate%100 == 0 ? String(rate/100) : String(Double(rate)/100)}
-    var tax:Int {(price*rate+5000)/10000}
-    var total:Int {price+tax}
+    var net:Int {price-(discount ?? 0)}
+    var tax:Int {TaxConfig.tax(net,rate)}
+    var total:Int {net+tax}
     static func parseRate(_ raw:String)->Int? {
         let value=raw.replacingOccurrences(of:",",with:".")
         let parts=value.split(separator:".",omittingEmptySubsequences:false)
@@ -63,7 +66,7 @@ struct Listing: Codable, Equatable, Identifiable {
     }
     var valid:Bool {
         [name,summary,details].allSatisfy{!$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}
-        && (0...999999999).contains(price) && (0...10000).contains(rate)
+        && (0...999999999).contains(price) && (0...price).contains(discount ?? 0) && (0...10000).contains(rate)
     }
 }
 
@@ -72,6 +75,7 @@ struct Provider: Codable, Equatable {
     var days:[Int] = [0,1,2,3,4]
     var listings:[Listing] = []
     var stars:Double?, km:Double?
+    var billingInfo:BillingProfile?
     var avatar:Attachment?
     var sampleCounts:[Int]?, opened:Int?
     var reputation:String {
@@ -98,9 +102,10 @@ struct Record: Codable, Equatable, Identifiable {
     var id:String, buyer:Int, seller:Int, provider:String, area:String, item:String, date:Int, amount:Int, tax:Int
     var issued:Bool, sample:Bool=false
     var cancelled:Bool?, rating:Int?, category:String?
+    var askID:String?,billingLines:[BillLine]?,withheld:Int?
     var review:Review?, listingID:String?
     var outcome:String {cancelled==true ? "Cancelled · No charge":"Completed"+(rating.map{" · You rated \($0)/5"} ?? "")}
-    var total:Int {cancelled==true ? 0:amount+tax}
+    var total:Int {cancelled==true ? 0:amount+tax-(withheld ?? 0)}
     var title:String {"HF-"+id}
     var invoiceLines:[String] {
         let money=Desk().money
@@ -113,7 +118,8 @@ struct Summary {
     var entries:[Record]
     var amount:Int {entries.reduce(0){$0+$1.amount}}
     var tax:Int {entries.reduce(0){$0+$1.tax}}
-    var total:Int {amount+tax}
+    var withholding:Int {entries.reduce(0){$0+($1.withheld ?? 0)}}
+    var total:Int {amount+tax-withholding}
     var label:String {Days.text(range.lowerBound)+" – "+Days.text(range.upperBound)}
     var breakdown:[(String,Int)] {
         Dictionary(grouping:entries,by:{$0.provider+" · "+$0.area}).map{ key,items in
@@ -123,6 +129,7 @@ struct Summary {
 }
 
 struct Market: Codable, Equatable {
+    var documentStore:[Bill]?
     var seedVersion:Int?
     static let otp = "123456"
     var members:[Member]
@@ -167,17 +174,18 @@ struct Market: Codable, Equatable {
         if let i=shop.listings.firstIndex(where:{$0.id==listing.id}) {shop.listings[i]=listing}
         else {shop.listings.insert(listing,at:0)}
     }
-    mutating func log(seller:Int,item:Listing,date:Int,issued:Bool=true,sample:Bool=false){
+    mutating func log(seller:Int,item:Listing,date:Int,issued:Bool=false,sample:Bool=false){
         let owner=members[seller].profile
-        records.insert(Record(id:UUID().uuidString.prefix(8).uppercased(),buyer:current,seller:seller,provider:owner.name,area:owner.area,item:item.name,date:date,amount:item.price,tax:item.tax,issued:issued,sample:sample,listingID:item.id),at:0)
+        records.insert(Record(id:UUID().uuidString,buyer:current,seller:seller,provider:owner.name,area:owner.area,item:item.name,date:date,amount:item.net,tax:item.tax,issued:issued,sample:sample,billingLines:[BillLine(item)],listingID:item.id),at:0)
     }
     mutating func recordPickup(_ r:Request){
         guard let choice=r.chosen,r.quotes.indices.contains(choice) else{return}
         let q=r.quotes[choice]
-        records.insert(Record(id:UUID().uuidString.prefix(8).uppercased(),buyer:current,seller:q.seller ?? -1,provider:q.shop,area:r.area,item:r.label,date:Days.today,amount:q.total-(q.tax ?? 0),tax:q.tax ?? 0,issued:q.seller != nil,category:r.category,listingID:q.listingID),at:0)
+        let doc=documents.first{$0.ask != nil && $0.ask==r.key && $0.kind != .credit}
+        records.insert(Record(id:UUID().uuidString,buyer:current,seller:q.seller ?? -1,provider:q.shop,area:r.area,item:r.label,date:Days.today,amount:q.total-(q.tax ?? 0),tax:q.tax ?? 0,issued:doc?.issued != nil,category:r.category,askID:r.key,billingLines:doc?.lines,listingID:q.listingID),at:0)
     }
     func report(_ period:Int,sales:Bool=false,today:Int=Days.today)->Summary {
         let range=Days.period(period,until:today)
-        return Summary(range:range,entries:records.filter{range.contains($0.date) && $0.cancelled != true && (sales ? $0.seller : $0.buyer)==current})
+        return Summary(range:range,entries:InvoiceService.entries(self,range,sales:sales))
     }
 }

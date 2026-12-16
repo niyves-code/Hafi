@@ -54,6 +54,9 @@ precondition(m.visible.contains{$0.1.id==item.id})
 m.log(seller:owner,item:item,date:end)
 precondition(m.purchases.first?.total==1185)
 precondition(m.login("25712345678","token"))
+precondition(m.report(4,sales:true,today:end).tax==0)
+let manualID=InvoiceService.manual(&m,order:m.records[0].id,today:end)!
+precondition(InvoiceService.issue(&m,manualID,method:.cash,today:end))
 precondition(m.report(4,sales:true,today:end).tax==185)
 precondition(m.report(4,today:end).total==0)
 m.shop.toggle(0)
@@ -121,6 +124,8 @@ for (text,price) in [("ibiharage",3900),("rice",4600),("saruji",56640),("airtime
 }
 var migrated=initial
 migrated.seedVersion=nil
+migrated.documentStore=nil
+migrated.records.removeAll{$0.sample && $0.seller==0}
 migrated.members=Array(migrated.members.prefix(4))
 migrated.members[0].desk.orders=[]
 migrated.members[0].profile.listings[0].name="Existing custom listing"
@@ -224,3 +229,52 @@ precondition(direct.shop.isNew(Days.today) && !direct.shop.isNew(Days.today+Rank
 let roundTrip=try JSONDecoder().decode(Market.self,from:JSONEncoder().encode(direct))
 precondition(roundTrip==direct)
 print("Directed Ask privacy, completed purchase reviews, age boost and persisted chat round trip passed.")
+
+var books=Market(today:end)
+let incoming=InvoiceService.list(books,sales:false)
+precondition(Set(incoming.map{Days.start($0.date)}).count==12)
+precondition(incoming.contains{$0.kind == .receipt} && incoming.contains{$0.kind == .invoice} && incoming.contains{$0.kind == .credit})
+precondition(incoming.contains{$0.state == .partial} && incoming.contains{$0.state == .paid} && incoming.contains{$0.state == .issued})
+let sample=incoming.first{$0.lines.count==2}!
+precondition(sample.tax==16200 && sample.money(sample.total)=="106 200 FBu")
+let ledgerDraft=InvoiceService.list(books,sales:true).first{$0.state == .draft}!
+let customerID=ledgerDraft.buyer
+let netBefore=books.report(4,sales:true,today:end).total
+books.current=customerID
+precondition(InvoiceService.get(books,ledgerDraft.id)==nil)
+precondition(!InvoiceService.issue(&books,ledgerDraft.id,method:.bank,today:end))
+books.current=0
+precondition(!InvoiceService.issue(&books,ledgerDraft.id,method:.bank,due:end-1,today:end))
+books.shop.billing.tin="   "
+precondition(InvoiceService.refreshed(books,ledgerDraft).kind == .receipt)
+books.shop.billing.tin="DEMO"
+books.shop.billing.vat=false
+precondition(InvoiceService.refreshed(books,ledgerDraft).kind == .receipt)
+books.shop.billing.vat=true
+let priorSerial=books.documents.filter{$0.seller==0 && $0.kind == .invoice}.compactMap{$0.serial}.max() ?? 0
+precondition(InvoiceService.issue(&books,ledgerDraft.id,method:.mobile,due:end+10,withholding:200,terms:"Sample",today:end))
+let issuedBill=InvoiceService.get(books,ledgerDraft.id)!
+precondition(issuedBill.serial==priorSerial+1 && issuedBill.total==106000 && issuedBill.kind == .invoice)
+precondition(!InvoiceService.issue(&books,ledgerDraft.id,method:.bank,today:end))
+books.shop.billing.tin="CHANGED"
+precondition(InvoiceService.get(books,ledgerDraft.id)?.vendor.tin=="DEMO")
+precondition(InvoiceService.pay(&books,ledgerDraft.id,amount:40000,method:.cash,today:end))
+precondition(InvoiceService.get(books,ledgerDraft.id)?.state == .partial)
+precondition(!InvoiceService.pay(&books,ledgerDraft.id,amount:66001,method:.bank,today:end))
+precondition(InvoiceService.pay(&books,ledgerDraft.id,amount:66000,method:.bank,today:end))
+precondition(InvoiceService.get(books,ledgerDraft.id)?.state == .paid)
+precondition(books.report(4,sales:true,today:end).total==netBefore+106000)
+let reversedID=InvoiceService.credit(&books,ledgerDraft.id,today:end+1)!
+precondition(InvoiceService.get(books,reversedID)?.original==ledgerDraft.id)
+precondition(InvoiceService.get(books,ledgerDraft.id)?.state == .cancelled)
+precondition(InvoiceService.credit(&books,ledgerDraft.id,today:end+1)==nil)
+precondition(books.report(4,sales:true,today:end).total==netBefore+106000 && books.report(4,sales:true,today:end+1).total==netBefore)
+books.current=customerID
+precondition(InvoiceService.verify(books,issuedBill.link)?.id==issuedBill.id)
+precondition(InvoiceService.problem(&books,issuedBill.id) != nil)
+books.current=1
+precondition(InvoiceService.verify(books,issuedBill.link)==nil && InvoiceService.problem(&books,issuedBill.id)==nil)
+let acceptedDraft=direct.documents.first{$0.seller==merchant}!
+precondition(acceptedDraft.state == .draft && acceptedDraft.number==nil && acceptedDraft.total==12000)
+precondition(InvoiceService.manual(&direct,order:direct.records[0].id)==nil)
+print("Invoice access, numbering, confirmation, split payments, locking, credits, report dates and verification passed.")

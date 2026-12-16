@@ -181,7 +181,7 @@ private struct Screen: Codable {
             let q=request.quotes[index]
             if let id=q.thread{ChatService.accept(&market,id)}
             else if let seller=q.seller,ChatService.blocked(market,seller){return}
-            else {core.perform("pick",value:index)}
+            else {InvoiceService.accepted(&market,order:core.current,quote:index)}
         case "requestTabs","nearby":
             core.perform("history")
             page=k=="nearby" || index==1 ? "nearby":"core";draft=[:]
@@ -252,6 +252,7 @@ private struct Screen: Codable {
         case "sales":sales=index==1
         case "language","area":core.perform(k,value:index)
         default:
+            if (k=="undo" || k=="close") && !InvoiceService.withdraw(&market){return}
             if k=="collect",let r=core.selected,r.collected==nil {market.recordPickup(r)}
             page="core"
             if k=="reply" {buyer=false}
@@ -263,7 +264,10 @@ private struct Screen: Codable {
         if page=="core" && core.page=="history" {
             return [Block("hero","Requests","Your Asks and nearby opportunities"),requestTabs]+Array(core.blocks.dropFirst())
         }
-        if page=="core" && core.page != "quote" {return core.blocks}
+        if page=="core" && core.page != "quote" {
+            if let r=core.selected,!InvoiceService.canReopen(market,r){return core.blocks.filter{!["undo","close"].contains($0.action)}}
+            return core.blocks
+        }
         var b=[Block]()
         func hero(_ name:String,_ sub:String){b.append(Block("hero",name,sub))}
         func row(_ name:String,_ sub:String,_ key:String,_ i:Int=0){b.append(Block("row",name,sub,key,[],i))}

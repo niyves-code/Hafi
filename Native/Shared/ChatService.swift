@@ -118,7 +118,7 @@ enum ChatService {
     }
     @discardableResult static func accept(_ m:inout Market,_ id:String)->Bool {
         guard let r=room(m,id),r.buying,r.pending,!r.blocked else{return false}
-        m.desk.orders[r.order].chosen=r.index
+        guard InvoiceService.accepted(&m,order:r.order,quote:r.index) else{return false}
         return send(&m,id,text:"Accepted · "+m.desk.money(r.quote.total))
     }
     static func slots(_ provider:Provider,today:Int=Days.today)->[String] {
