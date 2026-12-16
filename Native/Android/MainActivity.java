@@ -62,11 +62,12 @@ public final class MainActivity extends Activity {
         super.onCreate(b);
         getWindow().setStatusBarColor(PAPER); getWindow().setNavigationBarColor(WHITE);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        pendingLink=getIntent().getDataString();
         saved=getPreferences(0).getString("market1",getPreferences(0).getString("desk",""));
         splash();
     }
     final java.util.Map<String,EditText> fields=new java.util.LinkedHashMap<>();
-    String[] pendingInvoice;
+    byte[] pendingInvoice;
     void splash(){
         LinearLayout wrap=row(true);wrap.setGravity(Gravity.CENTER);
         wrap.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff095949,0xff062929}));
@@ -265,10 +266,64 @@ public final class MainActivity extends Activity {
             }
         }catch(Exception e){notice("Couldn’t read that input. Please try again.");}
     }
-    void exportInvoice() {
-        JSONArray arr=view.optJSONArray("invoice");if(arr==null||arr.length()==0)return;
-        pendingInvoice=new String[arr.length()];for(int i=0;i<arr.length();i++)pendingInvoice[i]=arr.optString(i);
-        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf").putExtra(Intent.EXTRA_TITLE,pendingInvoice[1]+".pdf"),42);
+    String pendingLink;
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        pendingLink=intent.getDataString();
+        verifyPending();
+    }
+    void verifyPending(){
+        if(pendingLink==null || view==null || !view.optBoolean("signed"))return;
+        String link=pendingLink;pendingLink=null;
+        if(!link.matches("hafi://verify/[0-9a-fA-F-]{36}")){notice("Invalid document link.");return;}
+        extra.put("result",link);apply("verifyLink",0);
+    }
+    void exportInvoice(String action) {
+        JSONArray arr=view.optJSONArray("invoice");
+        if(arr==null||arr.length()!=2)return;
+        byte[] content=android.util.Base64.decode(arr.optString(1),android.util.Base64.NO_WRAP);
+        String name=arr.optString(0);
+        try{
+            if(action.equals("pdf")){
+                pendingInvoice=content;
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf").putExtra(Intent.EXTRA_TITLE,name),42);
+                return;
+            }
+            android.net.Uri uri=DocumentProvider.prepare(this,name,content);
+            if(action.equals("sharePDF")){
+                Intent send=new Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM,uri);
+                send.setClipData(ClipData.newRawUri(name,uri));
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(send,name));
+                return;
+            }
+            try(android.os.ParcelFileDescriptor fd=getContentResolver().openFileDescriptor(uri,"r");
+                android.graphics.pdf.PdfRenderer renderer=new android.graphics.pdf.PdfRenderer(fd);
+                android.graphics.pdf.PdfRenderer.Page page=renderer.openPage(0)){
+                int width=Math.min(1560,getResources().getDisplayMetrics().widthPixels);
+                int height=(int)((double)page.getHeight()/page.getWidth()*width);
+                Bitmap bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+                bitmap.eraseColor(WHITE);
+                page.render(bitmap,null,null,android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                ScrollView paper=new ScrollView(this);
+                ImageView pageView=new ImageView(this);
+                pageView.setImageBitmap(bitmap);pageView.setAdjustViewBounds(true);
+                paper.addView(pageView,MATCH,WRAP);
+                new android.app.AlertDialog.Builder(this).setView(paper).setPositiveButton("Done",null).show();
+            }
+        }catch(Exception e){notice("Could not open the document. Try downloading it.");}
+    }
+    void chooseDay(String action,int current){
+        java.util.TimeZone utc=java.util.TimeZone.getTimeZone("UTC");
+        java.util.Calendar day=java.util.Calendar.getInstance(utc);
+        day.setTimeInMillis(current==0?System.currentTimeMillis()+7200000L:current*86400000L);
+        android.app.DatePickerDialog pick=new android.app.DatePickerDialog(this,(picker,y,m,d)->{
+            java.util.Calendar value=java.util.Calendar.getInstance(utc);
+            value.clear();value.set(y,m,d);
+            apply(action,(int)(value.getTimeInMillis()/86400000L));
+        },day.get(java.util.Calendar.YEAR),day.get(java.util.Calendar.MONTH),day.get(java.util.Calendar.DAY_OF_MONTH));
+        pick.setButton(android.content.DialogInterface.BUTTON_NEUTRAL,"Clear",(dialog,n)->apply(action,0));
+        pick.show();
     }
     @Override protected void onActivityResult(int code,int result,Intent info){
         super.onActivityResult(code,result,info);
@@ -278,20 +333,10 @@ public final class MainActivity extends Activity {
             return;
         }
         if(code!=42||result!=RESULT_OK||info==null||pendingInvoice==null)return;
-        android.graphics.pdf.PdfDocument pdf=new android.graphics.pdf.PdfDocument();
         try(java.io.OutputStream out=getContentResolver().openOutputStream(info.getData())){
-            android.graphics.pdf.PdfDocument.Page pg=pdf.startPage(new android.graphics.pdf.PdfDocument.PageInfo.Builder(595,842,1).create());
-            Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);p.setColor(GREEN);
-            for(int i=0;i<pendingInvoice.length;i++){
-                String line=pendingInvoice[i];p.setTextSize(i==0||i==8?22:16);
-                int end=p.breakText(line,true,500,null);
-                pg.getCanvas().drawText(line.substring(0,end),44,65+i*70,p);
-                if(end<line.length())pg.getCanvas().drawText(line.substring(end),44,90+i*70,p);
-            }
-            pdf.finishPage(pg);pdf.writeTo(out);
-            Toast.makeText(this,"Invoice saved",Toast.LENGTH_SHORT).show();
-        } catch(Exception e){Toast.makeText(this,"Could not save PDF",Toast.LENGTH_SHORT).show();}
-        finally{pdf.close();pendingInvoice=null;}
+            out.write(pendingInvoice);notice("Invoice saved");
+        }catch(Exception e){notice("Could not save PDF");}
+        finally{pendingInvoice=null;}
     }
     void act(String key,int i) {
         if(key.equals("note")){recordNote();return;}
@@ -304,7 +349,22 @@ public final class MainActivity extends Activity {
             getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Hafi",view.optString("message")));
             return;
         }
-        if(key.equals("pdf")){exportInvoice();return;}
+        if(key.equals("pdf")||key.equals("previewPDF")||key.equals("sharePDF")){exportInvoice(key);return;}
+        if(key.equals("issue")||key.equals("credit")||key.equals("partialPayment")||key.equals("payInFull")){
+            boolean credit=key.equals("credit"),issue=key.equals("issue");
+            String msg=credit?"Cancel this document and reverse its full amount? Refunds are handled separately.":issue?"Issuing assigns a permanent number and locks the contents.":"Record this payment against the balance due?";
+            if(issue){
+                try{
+                    String value=fields.get("withholding").getText().toString();
+                    long tax=value.isEmpty()?0:Long.parseLong(value);
+                    long balance=view.optLong("dueAmount")-tax;
+                    if(tax<0||balance<0){notice("Check the withholding amount.");return;}
+                    msg+="\nAmount due · "+String.format(java.util.Locale.US,"%,d",balance).replace(',',' ')+" FBu";
+                }catch(Exception e){notice("Check the withholding amount.");return;}
+            }
+            new android.app.AlertDialog.Builder(this).setMessage(msg).setNegativeButton("Cancel",null)
+                .setPositiveButton(credit?"Issue Credit Note":issue?"Issue":"Record payment",(d,n)->apply(key,i)).show();return;
+        }
         if(key.equals("social")){Toast.makeText(this,"Social sign-in is coming soon",Toast.LENGTH_SHORT).show();return;}
         if(key.equals("purchase")||key.equals("remove")){
             boolean buy=key.equals("purchase");
@@ -330,6 +390,7 @@ public final class MainActivity extends Activity {
             state=view.getJSONObject("state");saved=view.getString("session");
             if(view.getBoolean("signed"))getPreferences(0).edit().putString("market1",view.getString("storage")).apply();
             drawScreen();
+            if(pendingLink!=null && view.optBoolean("signed")){verifyPending();return;}
             if(view.optString("route").equals("chat") && fields.containsKey("message") && !key.equals("blockUser") && !key.equals("reportUser")){
                 EditText box=fields.get("message");scroll.post(()->scroll.scrollTo(0,Math.max(0,box.getTop()-dp(295))));
             } else if(old.equals(view.optString("route")+state.optString("page")) && !view.getJSONArray("blocks").toString().contains("\"kind\":\"error\""))
@@ -494,7 +555,7 @@ public final class MainActivity extends Activity {
                 box.setContentDescription(title);
                 if(a.equals("secret"))box.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
                 if(a.equals("login")&&view.optString("route").equals("signup"))box.setInputType(InputType.TYPE_CLASS_PHONE);
-                if(a.equals("price")||a.equals("offer")||a.equals("otp"))box.setInputType(InputType.TYPE_CLASS_NUMBER);
+                if(a.equals("price")||a.equals("discount")||a.equals("withholding")||a.equals("received")||a.equals("offer")||a.equals("otp"))box.setInputType(InputType.TYPE_CLASS_NUMBER);
                 if(a.equals("rate"))box.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
                 box.setFilters(new InputFilter[]{new InputFilter.LengthFilter(a.equals("description")||a.equals("askText")?600:150)});
                 fields.put(a,box);add(body,box,6);break;
@@ -516,6 +577,10 @@ public final class MainActivity extends Activity {
                 TextView toggle=pill(title,GREEN,MINT,0,42,15);bind(toggle,"toggle",index);weight(manage,toggle,0);
                 TextView remove=pill("Remove",0xffb22e24,WHITE,BORDER,42,15);bind(remove,"remove",index);weight(manage,remove,8);
                 add(body,manage,6);break;
+            }
+            case "date":{
+                TextView date=pill(title+"    "+detail+"    ▾",GREEN,WHITE,BORDER,48,16);
+                date.setOnClickListener(v->chooseDay(a,index));add(body,date,10);break;
             }
             case "period":{
                 String[] labels=new String[opts.length()];for(int j=0;j<opts.length();j++)labels[j]=opts.getString(j);

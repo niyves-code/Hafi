@@ -2,6 +2,10 @@ import Foundation
 
 private struct Screen: Codable {
     var market:Market
+    var billingSales=false,billFrench=false,billID="",verified=""
+    var paymentMethod=PayMethod.cash,billFilters=BillFilter()
+    var due:Int?
+    var profileVat=false,profileFrench=false
     var page="signin",buyer=false, sales=false,period=4, month=Days.start(Days.today)
     var draft=[String:String]()
     var phone="",token="",error=""
@@ -24,6 +28,9 @@ private struct Screen: Codable {
     }
     var back:String {
         switch page {
+        case "documents":return "shop"
+        case "document","unbilled":return "documents"
+        case "orderRef":return "document"
         case "response":return "nearby"
         case "chat":return "conversationBack"
         case "reviews":return "reviewsBack"
@@ -115,6 +122,7 @@ private struct Screen: Codable {
         }
         if page != "core" {for (k,v) in inputs where !["result","nameHint","red","green","blue","core","secret","otp"].contains(k){draft[k]=v}}
         func text(_ name:String)->String {(draft[name] ?? "").trimmingCharacters(in:.whitespacesAndNewlines)}
+        if handleDocument(k,index,inputs){return}
         let names=[text("first"),text("middle"),text("last")]
         switch k {
         case "signin","signup":page=k;draft=[:];token=""
@@ -142,10 +150,15 @@ private struct Screen: Codable {
             page=k
             if k=="profile" {
                 month=Days.start(Days.today)
-                draft=["first":market.me.first,"middle":market.me.middle,"last":market.me.last,"name":market.shop.name]
+                let billing=market.shop.billing
+                profileVat=billing.vat;profileFrench=billing.french
+                draft=["phone":billing.phone,"tin":billing.tin,"addressLine":billing.address,"terms":billing.terms,"first":market.me.first,"middle":market.me.middle,"last":market.me.last,"name":market.shop.name]
             }
+        case "vat":profileVat.toggle()
+        case "billDefault":profileFrench=index==1
         case "saveProfile":
             guard !names[0].isEmpty,!names[2].isEmpty,!text("name").isEmpty else {error="Enter first, last and shop names.";return}
+            market.shop.billing=BillingProfile(phone:text("phone"),address:text("addressLine"),tin:text("tin"),terms:text("terms"),vat:profileVat,french:profileFrench)
             market.me.first=names[0];market.me.middle=names[1];market.me.last=names[2];market.shop.name=text("name");page=origin
         case "shopArea":market.shop.area=core.zones[index]
         case "weekday":market.shop.toggle(index)
@@ -153,7 +166,8 @@ private struct Screen: Codable {
         case "month":month=Days.start(month,index)
         case "edit","add":
             listing=k=="add" ? Listing():market.shop.listings[index]
-            draft=["name":listing.name,"summary":listing.summary,"description":listing.details,"price":String(listing.price),"rate":listing.percent]
+            if k=="add" && market.shop.billing.qualified{listing.rate=TaxConfig.defaultVAT}
+            draft=["unit":listing.unit ?? "","discount":String(listing.discount ?? 0),"name":listing.name,"summary":listing.summary,"description":listing.details,"price":String(listing.price),"rate":listing.percent]
             page="editor"
         case "chat":
             if let id=ChatService.open(&market,index){thread=id;chatOrigin="core";page="chat";draft=[:]}
@@ -237,6 +251,7 @@ private struct Screen: Codable {
         case "publish":listing.enabled.toggle()
         case "saveListing":
             listing.name=text("name");listing.summary=text("summary");listing.details=text("description")
+            listing.unit=text("unit");listing.discount=text("discount").isEmpty ? 0:Int(text("discount")) ?? -1
             listing.price=Int(text("price")) ?? -1;listing.rate=Listing.parseRate(text("rate")) ?? -1
             if listing.valid {market.save(listing);page="shop";draft=[:]}else{error="Complete the listing. Use a whole price and 0–100% tax."}
         case "toggle":market.shop.listings[index].enabled.toggle()
@@ -260,6 +275,7 @@ private struct Screen: Codable {
         }
     }
     var blocks:[Block] {
+        if ["document","documents","unbilled","orderRef"].contains(page){return documentBlocks()}
         if page=="core" && core.page=="ask"{return askBlocks}
         if page=="core" && core.page=="history" {
             return [Block("hero","Requests","Your Asks and nearby opportunities"),requestTabs]+Array(core.blocks.dropFirst())
@@ -389,10 +405,17 @@ private struct Screen: Codable {
             calendar(market.shop)
             note("Tap a weekday to change your regular schedule.")
             b.append(Block("week","","","weekday",market.shop.days.map{String($0)}))
-            person();button("Save profile","saveProfile")
+            person()
+            field("Phone for documents","phone");field("Business address","addressLine");field("Tax identification number (TIN)","tin")
+            toggle("VAT registered","vat",profileVat)
+            choice("Document language","billDefault",["English","Français"],profileFrench ? 1:0)
+            field("Notes and terms","terms")
+            note("Receipts are the default. Tax invoices require VAT registration and a TIN.")
+            button("Save profile","saveProfile")
         case "shop":
             hero("Shop",buyer ? "Discover services and goods":market.shop.name)
             choice("","role",["Shop owner","Buyer"],buyer ? 1:0)
+            row("Invoices",buyer ? "Receipts, tax invoices and credit notes":"Drafts, payments and credit notes","listBills")
             if buyer {
                 card(price(market.purchases.reduce(0){$0+$1.total}),"Total spent · All time")
                 row("History & invoices","Where you spent · Download PDFs","historyBills")
@@ -424,7 +447,7 @@ private struct Screen: Codable {
             else {b.append(Block("tools","","","listing"))}
             button("Generate with AI","generate",link:true)
             if listing.generated==true {note("AI suggested · Edit both descriptions below")}
-            field("Short description","summary");field("Description","description");field("Price before tax · BIF","price");field("Taxes · %","rate")
+            field("Short description","summary");field("Description","description");field("Price before tax · BIF","price");field("Unit (e.g. hour, bag)","unit");field("Discount per unit · FBu","discount");field("Taxes · %","rate")
             toggle("Available","availability",listing.available);toggle("Listing enabled","publish",listing.enabled)
             button("Save listing","saveListing")
         case "details":
@@ -435,21 +458,21 @@ private struct Screen: Codable {
             note("Service · "+market.stars(seller,item:item.id).label)
             if let photo=item.photo{b.append(Block("photos","","","",[photo.file]))}
             card(item.summary,item.details)
-            card(price(item.total),"Subtotal "+price(item.price)+" · Taxes "+item.percent+"%  "+price(item.tax))
+            card(price(item.total),"Subtotal "+price(item.net)+" · Taxes "+item.percent+"%  "+price(item.tax))
             calendar(provider)
             if seller==market.current {note("Your listing · Edit in Shop owner")} else if item.available && !provider.days.isEmpty {button("Simulate purchase","purchase")}else{note("Unavailable")}
         case "historyBills":
             hero("History & invoices","All purchases on this device")
             if market.purchases.isEmpty {note("No purchases yet.")}
-            for (i,r) in market.purchases.enumerated(){row(r.item,r.outcome+"\n"+r.provider+" · "+r.area+"\n"+Days.text(r.date)+" · "+price(r.total)+"\n"+(r.sample ? "Sample · ":"")+(r.issued ? "Invoice "+r.title:"No invoice issued"),"invoice",i)}
+            for (i,r) in market.purchases.enumerated(){row(r.item,r.outcome+"\n"+r.provider+" · "+r.area+"\n"+Days.text(r.date)+" · "+price(r.total)+"\n"+(r.sample ? "Sample · ":"")+(r.issued ? "Document available":"No document issued"),"invoice",i)}
         case "invoice":
             if let r=invoice {
-                hero(r.issued ? "Invoice "+r.title:"Purchase",Days.text(r.date))
+                hero("Purchase",Days.text(r.date))
                 card(r.item,r.provider+" · "+r.area+" · "+r.outcome)
                 card(price(r.total),r.cancelled==true ? "No charge":"Subtotal "+price(r.amount)+"\nTax "+price(r.tax))
                 if market.eligible(r){button(r.review==nil ? "Rate purchase":"Edit rating","rating")}
                 if market.members.indices.contains(r.seller){button("Shop reviews","reviews",r.seller,link:true)}
-                if r.issued {button("Download invoice · PDF","pdf")} else {note("No invoice issued.")}
+                if r.issued {button("View document","historyDocument")} else {note("No document issued.")}
             }
         case "rating":
             if let r=invoice {
@@ -492,6 +515,7 @@ private struct Screen: Codable {
             choice("","sales",["Spending","Sales"],sales ? 1:0)
             b.append(Block("period","Period",Days.filters[period],"period",Days.filters,period))
             card(price(r.total),"Before tax "+price(r.amount)+"\nTaxes "+price(r.tax)+"\n\(r.entries.count) "+(r.entries.count==1 ? "transaction":"transactions"))
+            note("Withholding · "+price(r.withholding))
             if r.entries.contains(where:{$0.sample}){note("Includes demo transactions.")}
             card("AI suggested",market.insight(period,sales:sales))
             for (key,sum) in r.breakdown {card(key,price(sum))}
@@ -513,6 +537,7 @@ private struct Display: Encodable {
     let back:String
     let route:String
     let invoice:[String]
+    let dueAmount:Int
     let session:String
     let storage:String
 }
@@ -532,7 +557,181 @@ public func hafi(_ state: UnsafePointer<CChar>, _ action: UnsafePointer<CChar>, 
         ui.perform(key,Int(number),input)
     }
     guard let session=try? enc.encode(ui),let store=try? enc.encode(ui.market) else{return nil}
-    let model=Display(unread:ui.signed ? ChatService.unread(ui.market):0,state:ui.core,tabs:ui.core.tabs,tab:ui.tab,blocks:ui.blocks,message:ui.core.message,signed:ui.signed,back:ui.back,route:ui.page,invoice:ui.page=="invoice" ? ui.invoice?.invoiceLines ?? []:[],session:String(decoding:session,as:UTF8.self),storage:String(decoding:store,as:UTF8.self))
+    let model=Display(unread:ui.signed ? ChatService.unread(ui.market):0,state:ui.core,tabs:ui.core.tabs,tab:ui.tab,blocks:ui.blocks,message:ui.core.message,signed:ui.signed,back:ui.back,route:ui.page,invoice:ui.pdf,dueAmount:ui.bill?.amount ?? 0,session:String(decoding:session,as:UTF8.self),storage:String(decoding:store,as:UTF8.self))
     guard let bytes=try? enc.encode(model) else{return nil}
     return strdup(String(decoding:bytes,as:UTF8.self))
+}
+
+
+private extension Screen {
+    var bill:Bill? {
+        guard signed,let b=InvoiceService.get(market,billID) else{return nil}
+        return InvoiceService.refreshed(market,b)
+    }
+    var billList:[Bill] {InvoiceService.list(market,sales:billingSales,filter:billFilters)}
+    var sellerIDs:[Int] {Array(Set(InvoiceService.list(market,sales:false).map{$0.seller})).sorted()}
+    var pdf:[String] {
+        guard page=="document",let b=bill,b.issued != nil else{return []}
+        return [b.fileName,DocumentPDF.render(b,french:billFrench).base64EncodedString()]
+    }
+    mutating func showBill(_ id:String){
+        guard let b=InvoiceService.get(market,id) else{error="Document unavailable.";return}
+        billID=id;page="document";let display=InvoiceService.refreshed(market,b)
+        billFrench=display.french;paymentMethod=display.method
+        draft=["terms":display.terms,"withholding":"0"]
+        due=nil
+    }
+    mutating func checkLink(_ link:String){
+        guard let found=InvoiceService.verify(market,link) else{error="No matching issued document for this account on this device.";page="documents";return}
+        billingSales=found.seller==market.current;buyer = !billingSales
+        showBill(found.id);verified=found.id
+    }
+    mutating func handleDocument(_ k:String,_ index:Int,_ inputs:[String:String])->Bool {
+        guard signed else{return false}
+        switch k {
+        case "verifyLink":checkLink(inputs["result"] ?? "")
+        case "listBills":
+            page="documents";billingSales = !buyer;billFilters=BillFilter();draft=[:];verified=""
+        case "documents":page="documents";draft=[:]
+        case "billStatus":billFilters.status=index
+        case "billSeller":billFilters.seller=index==0 ? nil:sellerIDs[index-1]
+        case "dateFrom":billFilters.from=index==0 ? nil:index
+        case "dateThrough":billFilters.through=index==0 ? nil:index
+        case "clearDates":billFilters=BillFilter()
+        case "showDocument":if billList.indices.contains(index){showBill(billList[index].id)}
+        case "historyDocument":
+            if let r=invoice,let b=market.documents.first(where:{$0.reference==(r.askID ?? r.id) && $0.kind != .credit && $0.issued != nil}){
+                billingSales=false;billFilters=BillFilter();showBill(b.id)
+            }
+        case "createDocument":page="unbilled"
+        case "draftOrder":
+            let orders=InvoiceService.unbilled(market)
+            if orders.indices.contains(index),let id=InvoiceService.manual(&market,order:orders[index].id){showBill(id)}
+        case "billRef":page="orderRef"
+        case "document":page="document"
+        case "billLanguage":billFrench=index==1
+        case "method":paymentMethod=PayMethod(rawValue:index) ?? .cash
+        case "due":due=index==0 ? nil:index
+        case "issue":
+            let raw=draft["withholding"] ?? ""
+            guard InvoiceService.issue(&market,billID,method:paymentMethod,due:due,withholding:raw.isEmpty ? 0:Int(raw) ?? -1,terms:draft["terms"]) else{error="Check the due date and withholding amount.";return true}
+            draft=[:]
+        case "partialPayment","payInFull":
+            let amount=k=="payInFull" ? bill?.balance ?? 0:Int(draft["received"] ?? "") ?? 0
+            if InvoiceService.pay(&market,billID,amount:amount,method:paymentMethod){draft=[:]}
+            else {error="Enter an amount greater than zero up to the balance due."}
+        case "credit":
+            if let note=InvoiceService.credit(&market,billID){showBill(note)}
+        case "related":
+            if let id=bill?.original ?? market.documents.first(where:{$0.original==billID})?.id {showBill(id)}
+        case "problem":
+            if let room=InvoiceService.problem(&market,billID){thread=room;chatOrigin="document";page="chat";draft=[:];ChatService.markRead(&market,room)}
+            else {error="Messaging blocked or document unavailable."}
+        default:return false
+        }
+        return true
+    }
+    func documentBlocks()->[Block] {
+        var blocks=[Block]()
+        func note(_ s:String){blocks.append(Block("note",s))}
+        func card(_ title:String,_ detail:String){blocks.append(Block("card",title,detail))}
+        func button(_ name:String,_ action:String,primary:Bool=false){blocks.append(Block(primary ? "button":"link",name,"",action))}
+        func field(_ name:String,_ key:String){blocks.append(Block("field",name,draft[key] ?? "",key))}
+        func menu(_ name:String,_ key:String,_ labels:[String],_ selected:Int){
+            blocks.append(Block("period",name,labels[selected],key,labels,selected))
+        }
+        func datePicker(_ name:String,_ key:String,_ day:Int?){
+            blocks.append(Block("date",name,day.map{Days.text($0)} ?? "Optional",key,[],day ?? 0))
+        }
+        if page=="documents" {
+            blocks.append(Block("hero","Invoices",billingSales ? "Shop documents":"Your invoices & receipts"))
+            menu("Status","billStatus",BillFilter.names,billFilters.status)
+            if !billingSales {
+                let sellers=sellerIDs
+                let selected=billFilters.seller.flatMap{sellers.firstIndex(of:$0)}.map{$0+1} ?? 0
+                menu("Seller","billSeller",["All sellers"]+sellers.map{market.members[$0].profile.name},selected)
+            }
+            datePicker("From","dateFrom",billFilters.from);datePicker("Through","dateThrough",billFilters.through)
+            if billFilters.from != nil || billFilters.through != nil || billFilters.seller != nil || billFilters.status != 0 {button("Reset filters","clearDates")}
+            if billingSales{button("Create from completed order","createDocument",primary:true)}
+            let bills=billList
+            if bills.isEmpty {note("No matching documents.")}
+            for (i,b) in bills.enumerated(){
+                let label=billingSales ? b.customer.name:b.vendor.shop
+                let detail=b.kind.label(false)+" · "+b.state.label(false)+"\n"+(b.number ?? b.ref(false))+"\n"+Days.text(b.date)+" · "+b.money(b.total)
+                blocks.append(Block("row",label,detail,"showDocument",[],i))
+            }
+        }else if page=="unbilled"{
+            blocks.append(Block("hero","Completed orders","Choose an order to prepare a draft."))
+            let orders=InvoiceService.unbilled(market)
+            if orders.isEmpty{note("No unbilled orders.")}
+            for (i,r) in orders.enumerated(){
+                blocks.append(Block("row",r.item,market.members[r.buyer].fullName+" · "+Days.text(r.date),"draftOrder",[],i))
+            }
+        }else if let b=bill {
+            let fr=billFrench
+            func t(_ en:String,_ french:String)->String {fr ? french:en}
+            if page=="orderRef" {
+                blocks.append(Block("hero",b.ref(fr),b.reference))
+                if let r=market.members[b.buyer].desk.orders.first(where:{$0.key==b.reference}){
+                    card(r.label,r.area+" · "+core.times[r.due])
+                }else if let order=market.records.first(where:{$0.id==b.reference}){
+                    card(order.item,Days.text(order.date)+" · "+order.outcome)
+                }
+                card(b.vendor.shop,b.customer.name)
+                return blocks
+            }
+            blocks.append(Block("hero",b.kind.label(fr),b.state.label(fr)+" · "+b.money(b.total)))
+            blocks.append(Block("choice","","","billLanguage",["English","Français"],fr ? 1:0))
+            if verified==b.id {note(t("Found in local records","Trouvé dans les documents locaux"))}
+            note((b.number ?? t("Draft","Brouillon"))+" · "+b.localizedDate(b.date,fr))
+            if let date=b.due {note(t("Due","Échéance")+" · "+b.localizedDate(date,fr))}
+            button(b.ref(fr),"billRef")
+            if let number=b.originalNumber {button(number,"related")}
+            if let number=market.documents.first(where:{$0.original==b.id})?.number {button(number,"related")}
+            if b.issued != nil {
+                button(t("Preview PDF","Aperçu PDF"),"previewPDF")
+                button(t("Download PDF","Télécharger le PDF"),"pdf")
+                button(t("Share PDF","Partager le PDF"),"sharePDF")
+                if b.buyer==market.current {button(t("Report a problem","Signaler un problème"),"problem")}
+            }
+            var seller=[b.vendor.shop,b.vendor.name,b.vendor.phone,b.vendor.address]
+            if b.kind == .invoice {seller.append("TIN "+b.vendor.tin+" · "+t("VAT registered","Assujetti à la TVA"))}
+            card(t("Seller","Vendeur"),seller.joined(separator:"\n"))
+            card(t("Buyer","Acheteur"),b.customer.name+"\n"+b.customer.phone+(b.customer.tin.isEmpty ? "":"\nTIN "+b.customer.tin))
+            for line in b.lines {
+                let quantity="\(line.quantity) "+b.unitName(line.unit,fr)+" × "+b.money(line.price)
+                let discount=t("Discount","Remise")+" · "+b.money(line.discount)
+                let tax=t("Tax","Taxe")+" "+TaxConfig.rateLabel(line.rate)+" · "+b.money(line.chargedTax)
+                card(line.name,[quantity,discount,tax,"Total · "+b.money(line.net+line.chargedTax)].joined(separator:"\n"))
+            }
+            card(b.money(b.total),b.summary(fr).map{$0.0+" · "+$0.1}.joined(separator:"\n"))
+            if b.issued != nil {
+                card(b.paymentLabel(fr),b.method.label(fr)+"\n"+t("Paid","Payé")+" · "+b.money(b.paid)+"\n"+t("Balance due","Solde dû")+" · "+b.money(b.balance))
+                for p in b.payments{note(b.localizedDate(p.date,fr)+" · "+p.method.label(fr)+" · "+b.money(p.amount))}
+                if !b.terms.isEmpty {note(b.terms)}
+            }
+            if b.seller==market.current && b.kind != .credit && b.cancelled==nil {
+                if b.issued==nil || b.balance>0 {menu(t("Payment","Paiement"),"method",PayMethod.allCases.map{$0.label(fr)},paymentMethod.rawValue)}
+                if b.issued==nil{
+                    datePicker("Due date","due",due)
+                    field("Withholding tax · FBu","withholding")
+                    field("Notes and terms","terms")
+                    button("Issue","issue",primary:true)
+                }else{
+                    if b.balance>0 {
+                        field("Amount received · FBu","received")
+                        button("Record partial payment","partialPayment")
+                        button("Mark as paid","payInFull",primary:true)
+                    }
+                    button("Issue Credit Note","credit")
+                }
+            }
+            if b.kind == .invoice{
+                card(t("Tax authority validation","Validation fiscale")+" · "+(TaxConfig.countries[b.country]?.system ?? ""),t("Registration number · Registration date · Signature\nComing soon","Numéro d’enregistrement · Date d’enregistrement · Signature\nBientôt disponible"))
+            }
+        }else{note("Document unavailable.")}
+        if !error.isEmpty{blocks.insert(Block("error",error),at:min(blocks.count,1))}
+        return blocks
+    }
 }
