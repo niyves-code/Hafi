@@ -41,7 +41,15 @@ struct OrderSheet:View {
                 }
             }
             .id(flow.page)
-            .scrollDismissesKeyboard(.interactively)
+            .simultaneousGesture(DragGesture(minimumDistance:24).onEnded { value in
+                guard flow.back,!presenting,value.startLocation.x<24,value.translation.width>80,
+                      value.translation.width>abs(value.translation.height)*2 else{return}
+                perform("o.back")
+            })
+            .marketList($market)
+            .alert("Check this order",isPresented:Binding(get:{!flow.failure.isEmpty && flow.page != "failed"},set:{if !$0{flow.failure=""}})){
+                Button("OK",role:.cancel){}
+            }message:{Text(flow.failure)}
             .navigationTitle(flow.page=="detail" ? "Order details":"")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar{
@@ -93,7 +101,7 @@ struct OrderSheet:View {
         case "choice":
             Picker(b.title,selection:Binding(get:{b.index},set:{perform(b.action,$0)})){
                 ForEach(b.items.indices,id:\.self){i in Text(b.items[i]).tag(i)}
-            }.pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+            }.modifier(QueuePickerStyle()).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
         case "period":
             Picker(b.title,selection:Binding(get:{b.index},set:{perform(b.action,$0)})){
                 ForEach(b.items.indices,id:\.self){i in Text(b.items[i]).tag(i)}
@@ -151,7 +159,14 @@ struct OrderSheet:View {
     }
 }
 
-enum DeviceAlerts {
+final class DeviceAlerts:NSObject,UNUserNotificationCenterDelegate,ObservableObject {
+    static let shared=DeviceAlerts()
+    @Published var pending:String?
+    static func install(){UNUserNotificationCenter.current().delegate=shared}
+    func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse,withCompletionHandler completionHandler:@escaping ()->Void){
+        let id=response.notification.request.identifier
+        DispatchQueue.main.async {self.pending=id;completionHandler()}
+    }
     static func enable(){
         UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound]){_,_ in}
     }
@@ -162,5 +177,13 @@ enum DeviceAlerts {
             body.title="Hafi · Order update";body.body=n.message;body.sound = .default
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:n.id,content:body,trigger:nil))
         }
+    }
+}
+
+struct QueuePickerStyle:ViewModifier {
+    @Environment(\.dynamicTypeSize) var size
+    func body(content:Content)->some View {
+        if size.isAccessibilitySize {content.pickerStyle(.menu)}
+        else {content.pickerStyle(.segmented)}
     }
 }

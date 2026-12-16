@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 @main struct HafiApp: App {
+    init(){ DeviceAlerts.install() }
     var body: some Scene {
         WindowGroup { AccountRoot() }
     }
@@ -207,7 +208,7 @@ struct HafiView: View {
                     }
                 }
             }
-        }.navigationTitle("Requests")
+        }.marketList($market).navigationTitle("Requests")
         .onChange(of:desk.page){_,page in if page=="offers"{nearby=false;search=""}}
         .toolbar {
             ToolbarItem(placement:.topBarTrailing) {chatButton}
@@ -335,7 +336,7 @@ struct HafiView: View {
                 LabeledContent(t("Version","Version"),value:"Hafi 1.0")
             } footer: {Text(t("Démo locale. Les données restent ici, sauf si vous partagez un message.","Local demo. Requests stay on this device unless you share a message."))}
             Button(t("Déconnexion","Sign Out"),role:.destructive,action:logout)
-        }.navigationTitle(desk.tabs[3])
+        }.marketList($market).navigationTitle(desk.tabs[3])
     }
     private var helpSheet: some View {
         NavigationStack {
@@ -443,5 +444,14 @@ struct Lakeshore: View {
                 oval(215+x,253-x/8,30,42,0x063f3b)
             }
         }.clipped()
+    }
+}
+
+extension View {
+    // Views read the local store directly. Refresh also settles elapsed deadlines.
+    func marketList(_ store:Binding<Market>)->some View {
+        scrollDismissesKeyboard(.interactively).refreshable {
+            await MainActor.run { OrderService.reconcile(&store.wrappedValue) }
+        }
     }
 }

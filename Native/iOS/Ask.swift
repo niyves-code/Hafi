@@ -5,6 +5,7 @@ struct AskComposer:View {
     @Binding var draft:AskDraft
     @StateObject private var capture=AskCapture()
     @FocusState private var focus:String?
+    @Environment(\.dynamicTypeSize) private var size
     private var desk:Desk {market.desk}
     private func manual<T>(_ path:WritableKeyPath<AskDraft,T>,_ label:String)->Binding<T>{
         Binding(get:{draft[keyPath:path]},set:{v in
@@ -56,15 +57,18 @@ struct AskComposer:View {
             }
         }.askCard()
     }
+    private var adaptiveRow:AnyLayout {
+        size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading)):AnyLayout(HStackLayout())
+    }
     private var details:some View {
         VStack(alignment:.leading,spacing:14){
-            HStack {
+            adaptiveRow {
                 title("Category","square.grid.2x2")
                 Spacer()
                 Picker("Category",selection:manual(\.category,"Category")){ForEach(AIService.categories,id:\.self){Text($0)}}.labelsHidden()
             }
             Divider()
-            HStack {
+            adaptiveRow {
                 title("Location","mappin.and.ellipse")
                 Spacer()
                 Button {focus=nil;capture.locate{manual(\.address,"Location").wrappedValue=$0}} label:{Label("Use current",systemImage:"location.fill").font(.footnote.bold())}
@@ -74,7 +78,7 @@ struct AskComposer:View {
             title("Urgency","clock")
             Picker("Urgency",selection:manual(\.urgency,"Urgency")){
                 ForEach(desk.times.indices,id:\.self){i in Text(desk.times[i]).tag(i)}
-            }.pickerStyle(.segmented)
+            }.modifier(QueuePickerStyle())
             HStack{
                 title("Quantity","number")
                 Spacer()

@@ -34,7 +34,7 @@ struct FavoritesView:View {
                     Button("Ask again",systemImage:"arrow.uturn.right.circle"){dismiss();market.askAgain(id)}
                 }
             }
-        }.navigationTitle("Favorites")
+        }.marketList($market).navigationTitle("Favorites")
         .overlay{if market.saved.isEmpty {ContentUnavailableView("No saved shops",systemImage:"heart",description:Text("Bookmark or favorite a shop from a listing."))}}
     }
 }
@@ -56,7 +56,7 @@ struct RatingForm:View {
                         Image(systemName:i<=value.wrappedValue ? "star.fill":"star").font(.title2).foregroundStyle(.orange).frame(minHeight:36)
                     }.accessibilityLabel("\(title) \(i) stars")
                 }
-            }.buttonStyle(.borderless)
+            }.buttonStyle(.borderless).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         }
     }
     var body:some View {
@@ -71,7 +71,7 @@ struct RatingForm:View {
             Button("Save rating"){
                 if market.rate(order.id,shop:shop,service:service,text:text,photo:photo.first){dismiss()}else{problem=true}
             }.disabled(shop==0 || service==0)
-        }.navigationTitle("Verified rating")
+        }.scrollDismissesKeyboard(.interactively).navigationTitle("Verified rating")
         .onAppear{if let r=order.review {shop=r.shop;service=r.service;text=r.text;photo=r.photo.map{[$0]} ?? []}}
     }
 }
@@ -97,10 +97,11 @@ struct ShopReviews:View {
                 SaveShop(market:$market,seller:seller)
                 DisclosureGroup("Working calendar"){WorkCalendar(provider:p,busy:market.blockedHours(seller))}
             }
+            if stats.count==0 {Text("No ratings yet. Reviews appear after a completed purchase.")}
             ForEach(market.records.filter{$0.seller==seller && $0.review != nil}){r in
                 reviewSection(r)
             }
-        }.navigationTitle("Shop reviews").navigationBarTitleDisplayMode(.inline)
+        }.marketList($market).navigationTitle("Shop reviews").navigationBarTitleDisplayMode(.inline)
     }
     @ViewBuilder private func reviewSection(_ r:Record)->some View {
                 if let review=r.review {

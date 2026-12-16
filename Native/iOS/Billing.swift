@@ -84,7 +84,7 @@ struct InvoicesView:View {
             }
             if sales {Button("Create from completed order",systemImage:"plus.circle"){showOrders=true}}
             Section(sales ? "Shop documents":"Invoices and receipts"){
-                if docs.isEmpty {ContentUnavailableView("No matching documents",systemImage:"doc.text")}
+                if docs.isEmpty {Text("No matching documents. Reset filters or check back after an order is paid.")}
                 ForEach(docs){bill in
                     Button {active=bill.id} label:{
                         VStack(alignment:.leading,spacing:7){
@@ -104,7 +104,7 @@ struct InvoicesView:View {
                     .accessibilityIdentifier("bill-"+String(bill.state.rawValue))
                 }
             }
-        }.navigationTitle("Invoices")
+        }.marketList($market).navigationTitle("Invoices")
         .navigationDestination(item:$active){id in DocumentView(market:$market,id:id)}
         .sheet(isPresented:$showOrders){
             NavigationStack {
@@ -116,8 +116,8 @@ struct InvoicesView:View {
                             Text(market.members[order.buyer].fullName+" · "+Days.text(order.date)).font(.subheadline)
                         }
                     }
-                }.navigationTitle("Completed orders")
-                .overlay{if orders.isEmpty{ContentUnavailableView("No unbilled orders",systemImage:"checkmark.circle")}}
+                }.marketList($market).navigationTitle("Completed orders")
+                .overlay{if orders.isEmpty{ScrollView{Text("No unbilled orders. Complete an order first.").padding()}}}
                 .toolbar{Button("Done"){showOrders=false}}
             }
         }
@@ -136,6 +136,7 @@ struct DocumentView:View {
     @State private var preview=false
     @State private var exporting=false
     private struct Export:Identifiable {let id:URL}
+    @State private var linkedOrder:OrderRoute?
     private struct Problem:Identifiable {let id:String}
     @State private var shareURL:Export?
     @State private var error=""
@@ -163,7 +164,9 @@ struct DocumentView:View {
                         Text((bill.issued==nil ? (fr ? "Créé":"Created"):(fr ? "Émis":"Issued"))+" · "+bill.localizedDate(bill.date,fr)).font(.footnote)
                         if let due=bill.due {Text((fr ? "Échéance":"Due")+" · "+bill.localizedDate(due,fr)).font(.footnote)}
                     }.padding(.vertical,5)
-                    NavigationLink(bill.ref(fr)){reference(bill,fr)}
+                    if let order=market.linkedOrder(bill){
+                        Button(bill.ref(fr)){linkedOrder=OrderRoute(market,order)}
+                    }else {NavigationLink(bill.ref(fr)){reference(bill,fr)}}
                     if let original=bill.original {Button(bill.originalNumber ?? "Original"){linked=original}}
                     if let credit=market.documents.first(where:{$0.original==id}) {Button(credit.number ?? "Credit Note"){linked=credit.id}}
                 }
@@ -185,10 +188,15 @@ struct DocumentView:View {
                         Text(fr ? "Bientôt disponible":"Coming soon").foregroundStyle(.secondary)
                     }
                 }
-            }.navigationTitle("Document").navigationBarTitleDisplayMode(.inline)
+            }.marketList($market).navigationTitle("Document").navigationBarTitleDisplayMode(.inline)
+        .alert("Document problem",isPresented:Binding(get:{!error.isEmpty},set:{if !$0{error=""}})){
+            if error.contains("save the PDF"){Button("Try again"){exporting=true}}
+            Button("OK",role:.cancel){}
+        }message:{Text(error)}
         .fileExporter(isPresented:$exporting,document:InvoiceFile(DocumentPDF.render(bill,french:fr)),contentType:.pdf,defaultFilename:bill.fileName){result in
             if case .failure = result{error="Could not save the PDF."}
         }
+        .sheet(item:$linkedOrder){OrderSheet(market:$market,flow:$0.flow)}
         .sheet(item:$shareURL){file in SharePDF(url:file.id)}
         .sheet(isPresented:$preview){
             NavigationStack {

@@ -74,7 +74,11 @@ struct RateEditor:View {
                 if listing.rates?.contains(where:{$0.id==draft.id})==true {
                     Button("Remove duration",role:.destructive){listing.rates?.removeAll{$0.id==draft.id};dismiss()}
                 }
-            }.navigationTitle("Duration price").navigationBarTitleDisplayMode(.inline)
+            }.scrollDismissesKeyboard(.interactively)
+            .alert("Check this price",isPresented:Binding(get:{!error.isEmpty},set:{if !$0{error=""}})){
+                Button("OK",role:.cancel){}
+            }message:{Text(error)}
+            .navigationTitle("Duration price").navigationBarTitleDisplayMode(.inline)
             .toolbar{
                 ToolbarItem(placement:.cancellationAction){Button("Cancel"){dismiss()}}
                 ToolbarItem(placement:.confirmationAction){Button("Save"){

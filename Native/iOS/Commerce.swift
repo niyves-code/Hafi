@@ -18,14 +18,14 @@ struct WorkCalendar:View {
                 Button {month=Days.start(month,1)} label:{Image(systemName:"chevron.right").frame(width:34,height:36)}.accessibilityLabel("Next month")
             }.buttonStyle(.borderless)
             LazyVGrid(columns:grid,spacing:5) {
-                ForEach(Days.names,id:\.self){Text($0).font(.caption2).foregroundStyle(.secondary)}
+                ForEach(Days.names,id:\.self){Text($0).font(.caption2).lineLimit(1).minimumScaleFactor(0.5).foregroundStyle(.secondary)}
                 ForEach(0..<Days.weekday(month),id:\.self){_ in Color.clear.frame(height:30)}
                 ForEach(month..<Days.start(month,1),id:\.self){date in
                     let status=BookingCalendar.dayState(date,busy)
                     let open=provider.open(date) && status != 2
                     Text(String(date-month+1)).font(.subheadline.monospacedDigit())
                         .foregroundStyle(open ? Color.hafi:Color.secondary)
-                        .frame(width:31,height:31)
+                        .lineLimit(1).minimumScaleFactor(0.5).frame(maxWidth:.infinity,minHeight:31)
                         .background(status==2 ? Color.secondary.opacity(0.18):status==1 ? Color.orange.opacity(0.25):open ? Color.hafi.opacity(0.16):.clear,in:Circle())
                         .overlay {if date==Days.today {Circle().stroke(Color.hafi,lineWidth:1.6)}}
                         .accessibilityLabel(Days.text(date)+(status==2 ? ", booked":status==1 ? ", partly booked":open ? ", available":", closed"))
@@ -67,7 +67,7 @@ struct ProfileEditor:View {
                     }))
                 }
             } header:{Text("Regular working days")} footer:{Text("Changes save automatically and appear on your listings.")}
-        }.navigationTitle("Profile")
+        }.marketList($market).navigationTitle("Profile")
     }
 }
 
@@ -85,7 +85,7 @@ struct ShopHome:View {
             Picker("Shop view",selection:$buyer){Text("Shop owner").tag(false);Text("Buyer").tag(true)}
                 .pickerStyle(.segmented).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             if buyer { buyerSections } else {ownerSections}
-        }.navigationTitle("Shop")
+        }.marketList($market).navigationTitle("Shop")
         .toolbar {
             if !buyer {ToolbarItem(placement:.topBarTrailing){Button {editor=Listing()} label:{Label("Add listing",systemImage:"plus")}}}
         }
@@ -148,7 +148,12 @@ struct ShopHome:View {
         Section("Services & goods") {
             TextField("Search shops or services",text:$query).submitLabel(.search)
             DurationFilter(filter:$filter)
-            ForEach(market.search(query,filter:filter).map{$0.1}){item in
+            let results=market.search(query,filter:filter)
+            if results.isEmpty {
+                Text("No matches. Change your search or clear the filters.")
+                Button("Reset search"){query="";filter=RateFilter()}
+            }
+            ForEach(results.map{$0.1}){item in
                 if let i=market.visible.first(where:{$0.1.id==item.id})?.0 {
                     Button {viewing=item} label:{
                         HStack(spacing:13) {
@@ -211,7 +216,7 @@ struct ListingEditor:View {
                     Toggle("Listing enabled",isOn:$listing.enabled)
                 } footer:{Text("Disabled listings are hidden. Unavailable items remain visible.")}
                 DisclosureGroup("Working calendar"){WorkCalendar(provider:provider,busy:busy)}
-            }.alert("Check this listing",isPresented:$invalid){Button("OK",role:.cancel){}} message:{Text("Check required fields, pricing and stock. Keep the listing type and reserved units for open orders.")}
+            }.scrollDismissesKeyboard(.interactively).alert("Check this listing",isPresented:$invalid){Button("OK",role:.cancel){}} message:{Text("Check required fields, pricing and stock. Keep the listing type and reserved units for open orders.")}
             .sheet(item:$editingRate){draft in RateEditor(listing:$listing,draft:draft)}
             .navigationTitle("Listing").navigationBarTitleDisplayMode(.inline)
             .onAppear{inventory=String(listing.remaining);price=String(listing.price);discount=String(listing.discount ?? 0);rate=listing.name.isEmpty && provider.billing.qualified ? String(Double(TaxConfig.defaultVAT)/100):listing.percent}
@@ -279,6 +284,7 @@ struct ListingDetail:View {
 }
 
 struct Alerts:View {
+    @State private var order:OrderRoute?
     @Binding var market:Market
     var body:some View {
         List {
@@ -287,19 +293,30 @@ struct Alerts:View {
                 Button("Enable device notifications"){DeviceAlerts.enable()}
                 Section("Order updates"){
                     ForEach(NotificationService.inbox(market)){n in
-                        VStack(alignment:.leading){Text(n.message);Text(n.detail).font(.caption).foregroundStyle(.secondary)}
+                        if let linked=market.notifiedOrder(n.id) {
+                            Button{order=OrderRoute(market,linked)} label:{
+                                VStack(alignment:.leading){Text(n.message);Text(n.detail).font(.caption).foregroundStyle(.secondary)}
+                            }.accessibilityIdentifier("noticeOrder")
+                        }
                     }
                 }
                 Section("Activity") {
                     if market.purchases.isEmpty && market.desk.orders.isEmpty {Text("No activity yet.")}
                     ForEach(market.desk.orders.indices.filter{market.desk.orders[$0].orderOnly != true},id:\.self){i in
                         let r=market.desk.orders[i]
-                        Label(r.label+" · \(r.quotes.count) quotes",systemImage:"bubble.left")
+                        NavigationLink {
+                            AskReference(market:$market,request:r,title:r.label,area:r.area)
+                        }label:{Label(r.label+" · \(r.quotes.count) quotes",systemImage:"bubble.left")}
                     }
-                    ForEach(market.purchases){r in Label((r.issued ? "Invoice ready · ":"Purchase · ")+r.item,systemImage:"doc.text")}
+                    ForEach(market.purchases){r in
+                        NavigationLink {
+                            if let b=market.issuedDocument(r){DocumentView(market:$market,id:b.id)}
+                            else {ReceiptView(market:$market,id:r.id)}
+                        }label:{Label((r.issued ? "Invoice ready · ":"Purchase · ")+r.item,systemImage:"doc.text")}
+                    }
                 }
             }
-        }.navigationTitle("Notifications")
+        }.marketList($market).navigationTitle("Notifications").sheet(item:$order){OrderSheet(market:$market,flow:$0.flow)}
     }
 }
 
@@ -307,7 +324,7 @@ struct PurchaseHistory:View {
     @Binding var market:Market
     var body:some View {
         List {
-            if market.purchases.isEmpty {ContentUnavailableView("No purchases yet",systemImage:"receipt")}
+            if market.purchases.isEmpty {Text("No purchases yet. Browse the Buyer tab to get started.")}
             ForEach(market.purchases){r in
                 NavigationLink {ReceiptView(market:$market,id:r.id)} label:{
                     VStack(alignment:.leading,spacing:6) {
@@ -319,11 +336,12 @@ struct PurchaseHistory:View {
                     }.padding(.vertical,4)
                 }
             }
-        }.navigationTitle("History & invoices")
+        }.marketList($market).navigationTitle("History & invoices")
     }
 }
 
 struct Reports:View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var market:Market
     @State var sales=false
     @State private var period=4
@@ -350,11 +368,18 @@ struct Reports:View {
                 Label(market.insight(period,sales:sales),systemImage:"sparkles").font(.subheadline)
             } header:{Text("AI suggested")}
             Section("By shop & area"){
-                if result.entries.isEmpty{Text("No transactions in this period.").foregroundStyle(.secondary)}
+                if result.entries.isEmpty{Text("No transactions in this period. Choose another period or activity.").foregroundStyle(.secondary)}
                 ForEach(result.breakdown,id:\.0){row in LabeledContent(row.0,value:bif(row.1))}
             }
-            Button {} label:{HStack{Label("Download",systemImage:"arrow.down.circle");Spacer();Text("Coming Soon")}}.disabled(true)
-        }.navigationTitle("Reports")
+            Button {} label:{
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment:.leading){
+                        Label("Download",systemImage:"arrow.down.circle")
+                        Text("Coming Soon").font(.subheadline)
+                    }.fixedSize(horizontal:false,vertical:true)
+                }else{HStack{Label("Download",systemImage:"arrow.down.circle");Spacer();Text("Coming Soon")}}
+            }.disabled(true)
+        }.marketList($market).navigationTitle("Reports")
     }
 }
 
@@ -385,6 +410,6 @@ struct ReceiptView:View {
             ForEach(InvoiceService.list(market,sales:false).filter{$0.reference==(record.askID ?? record.id)}){bill in
                 NavigationLink(bill.number ?? bill.kind.label(false)){DocumentView(market:$market,id:bill.id)}
             }
-        }.navigationTitle("Purchase")
+        }.marketList($market).navigationTitle("Purchase")
     }
 }

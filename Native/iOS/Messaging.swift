@@ -86,8 +86,8 @@ struct ChatsView:View {
                         }
                     }.contentShape(Rectangle()).padding(.vertical,4)
                 }.buttonStyle(.plain)
-            }.navigationTitle("Chats").searchable(text:$query,prompt:"Search by name")
-            .overlay{if rooms.isEmpty{ContentUnavailableView("No chats",systemImage:"bubble.left")}}
+            }.marketList($market).navigationTitle("Chats").searchable(text:$query,prompt:"Search by name")
+            .overlay{if rooms.isEmpty{ScrollView{Text(query.isEmpty ? "Start a chat from an Ask response or order.":"No matches. Clear your search to see all conversations.").padding()}}}
             .toolbar {ToolbarItem(placement:.confirmationAction){Button("Done"){dismiss()}}}
             .navigationDestination(item:$selected){id in
                 RoomView(market:$market,id:id).toolbar{ToolbarItem(placement:.confirmationAction){Button("Done"){dismiss()}}}
@@ -107,19 +107,29 @@ struct RoomView:View {
     @State private var problem=""
     @StateObject private var capture=AskCapture()
     @StateObject private var voice=VoiceNote()
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var roomHeight:CGFloat=500
+    private var composerLimit:CGFloat {attaching || voice.file != nil || typeSize.isAccessibilitySize ? 210:120}
     var body:some View {
         if let room=ChatService.room(market,id) {
             VStack(spacing:0) {
-                header(room)
-                Divider()
                 ScrollView {
                     LazyVStack(spacing:10){
+                        header(room)
+                        Divider()
+                        if room.messages.isEmpty {Text("No messages yet. Send a message below.").foregroundStyle(.secondary)}
                         ForEach(room.messages){line in bubble(line)}
-                    }.padding()
-                }.defaultScrollAnchor(.bottom)
+                    }.padding(.horizontal).padding(.bottom)
+                }.defaultScrollAnchor(.bottom).scrollDismissesKeyboard(.interactively)
                 .background(Color(uiColor:.systemGroupedBackground))
-                if !room.blocked {composer(room)} else {Text("Messaging blocked").padding()}
+                if !room.blocked {
+                    ViewThatFits(in:.vertical){
+                        composer(room).fixedSize(horizontal:false,vertical:true)
+                        ScrollView{composer(room)}.scrollDismissesKeyboard(.interactively)
+                    }.frame(maxHeight:min(composerLimit,roomHeight*0.5))
+                } else {Text("Messaging blocked").padding()}
             }
+            .onGeometryChange(for:CGFloat.self){$0.size.height} action:{roomHeight=$0}
             .navigationTitle(room.name).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.topBarTrailing){
@@ -137,7 +147,13 @@ struct RoomView:View {
     }
     @ViewBuilder func header(_ room:Room)->some View {
         VStack(alignment:.leading,spacing:7){
-            Label(room.subtitle,systemImage:"text.bubble").font(.subheadline.weight(.medium)).lineLimit(3)
+            if let order=market.trades.first(where:{$0.thread==id && $0.party(market.current)}) {
+                Button{orderRoute=OrderRoute(market,order)}label:{Label(room.subtitle,systemImage:"text.bubble")}
+            }else{
+                NavigationLink {
+                    AskReference(market:$market,request:market.members[room.buyer].desk.orders[room.order],title:room.title,area:room.area)
+                }label:{Label(room.subtitle,systemImage:"text.bubble")}
+            }
             Text(room.quote.info).font(.caption).foregroundStyle(.secondary)
             HStack{
                 Text(market.desk.money(room.quote.total)).font(.headline).foregroundStyle(Color.hafi)
@@ -159,7 +175,7 @@ struct RoomView:View {
                 }
             }
             if market.me.reported?.contains(room.peer)==true {Text("Reported · Local demo").font(.caption)}
-        }.padding().frame(maxWidth:.infinity,alignment:.leading)
+        }.padding(.vertical).frame(maxWidth:.infinity,alignment:.leading)
     }
     func bubble(_ line:ChatMessage)->some View {
         let mine=line.sender==market.current
@@ -186,7 +202,7 @@ struct RoomView:View {
                     Button("Discard"){voice.file=nil}
                 }
             }
-            HStack(spacing:15){
+            HStack(spacing:10){
                 Button{attaching.toggle()} label:{Image(systemName:"photo")}.accessibilityLabel("Attach photo")
                 Button{
                     if room.buying && !room.accepted {problem="Accept an offer before sharing your location.";return}
@@ -201,7 +217,7 @@ struct RoomView:View {
                         message="";pictures=[];voice.file=nil;attaching=false;problem=""
                     }
                 } label:{Image(systemName:"arrow.up.circle.fill").font(.title)}.disabled(voice.recording).accessibilityLabel("Send")
-            }.font(.title3)
+            }.font(.title3).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         }.padding()
     }
 }
@@ -221,7 +237,7 @@ struct NearbySection:View {
                 ForEach(0..<3,id:\.self){i in Text(market.desk.times[i]).tag(i+1)}
             }
         } footer:{Text("Buyers share their area. The accepted provider sees the address.")}
-        if cards.isEmpty {ContentUnavailableView("No nearby Asks",systemImage:"location.magnifyingglass")}
+        if cards.isEmpty {Text("No nearby Asks. Increase the distance or choose another category.")}
         ForEach(cards){card in
             Section {
                 VStack(alignment:.leading,spacing:9) {
@@ -266,12 +282,33 @@ struct RespondView:View {
                     thread=ChatService.respond(&market,card,price:Int(price) ?? 0,slot:slot,text:message)
                     if thread==nil{error="Enter a price and message and choose a working day."}
                 }.disabled(choices.isEmpty)
-            }.navigationTitle("Respond").navigationBarTitleDisplayMode(.inline)
+            }.scrollDismissesKeyboard(.interactively).navigationTitle("Respond").navigationBarTitleDisplayMode(.inline)
             .onAppear{slot=choices.first ?? ""}
             .toolbar{Button("Cancel"){dismiss()}}
             .navigationDestination(item:$thread){id in
                 RoomView(market:$market,id:id).navigationBarBackButtonHidden().toolbar{Button("Done"){dismiss()}}
             }
         }
+    }
+}
+
+struct AskReference:View {
+    @Binding var market:Market
+    let request:Request,title:String,area:String
+    @State private var order:OrderRoute?
+    var body:some View {
+        List {
+            Text(title).font(.headline)
+            Text(area+" · "+market.desk.times[request.due])
+            Text(request.status)
+            if !request.info.isEmpty {Text(request.info)}
+            if let photos=request.photos,!photos.isEmpty {
+                ScrollView(.horizontal){HStack{ForEach(photos,id:\.file){Thumbnail(p:$0)}}}
+            }
+            if let key=request.key,let linked=market.trades.first(where:{$0.ask==key && $0.party(market.current)}) {
+                Button("View order"){order=OrderRoute(market,linked)}
+            }
+        }.navigationTitle("Ask").navigationBarTitleDisplayMode(.inline)
+        .sheet(item:$order){OrderSheet(market:$market,flow:$0.flow)}
     }
 }
