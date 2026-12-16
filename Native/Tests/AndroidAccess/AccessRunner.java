@@ -57,6 +57,48 @@ public class AccessRunner extends Instrumentation {
             .hideSoftInputFromWindow(a.scroll.getWindowToken(),0));
         SystemClock.sleep(450);
     }
+    void navigation() throws Exception {
+        HafiNavigationBar bar=a.navigation;
+        if(bar.getChildCount()!=4)throw new AssertionError("expected four tabs");
+        for(int i:new int[]{1,2,3,0}){
+            final View tab=bar.getChildAt(i);
+            runOnMainSync(tab::performClick);
+            SystemClock.sleep(350);waitForIdleSync();
+            if(bar!=a.navigation || !tab.isSelected() || a.view.getInt("tab")!=i
+                    || tab.getWidth()<a.dp(48) || tab.getHeight()<a.dp(48)
+                    || !tab.getContentDescription().toString().startsWith(a.view.getJSONArray("tabs").getString(i)))
+                throw new AssertionError("navigation target "+i);
+            if(i==1 && tab.getContentDescription().toString().contains(","))
+                throw new AssertionError("My Asks did not clear the responses badge");
+            check(new String[]{"core","core","shop","more"}[i]);
+            int[] nav=new int[2],pane=new int[2];
+            bar.getLocationOnScreen(nav);a.scroll.getLocationOnScreen(pane);
+            if(pane[1]+a.scroll.getHeight()>nav[1])throw new AssertionError("navigation covers content");
+            ScrollView original=a.scroll;
+            runOnMainSync(tab::performClick);
+            SystemClock.sleep(450);waitForIdleSync();
+            if(original!=a.scroll || original.getScrollY()!=0)throw new AssertionError("tab reselect "+i);
+        }
+        if(!HafiNavigationBar.count(0).isEmpty() || !HafiNavigationBar.count(99).equals("99")
+                || !HafiNavigationBar.count(100).equals("99+"))throw new AssertionError("badge formatting");
+        SharedPreferences prefs=a.getSharedPreferences("nav-test",Context.MODE_PRIVATE);
+        String id=java.util.UUID.randomUUID().toString();
+        JSONArray replies=new JSONArray().put(new JSONObject().put("seller",1));
+        JSONObject request=new JSONObject().put("key",id).put("quotes",replies);
+        JSONObject desk=new JSONObject().put("page","ask").put("orders",new JSONArray().put(request));
+        try{
+            if(ReplyBadges.unread(prefs,desk,"core")!=1)throw new AssertionError("missing response");
+            desk.put("page","history");
+            if(ReplyBadges.unread(prefs,desk,"core")!=0)throw new AssertionError("read response");
+            replies.getJSONObject(0).put("thread","test-thread");
+            if(ReplyBadges.unread(prefs,desk,"chat")!=0)throw new AssertionError("chat counted as new reply");
+            replies.put(new JSONObject().put("seller",2));
+            if(ReplyBadges.unread(prefs,desk,"shop")!=1)throw new AssertionError("later response");
+            request.put("collected",false);
+            if(ReplyBadges.unread(prefs,desk,"shop")!=0)throw new AssertionError("closed request");
+        }finally{prefs.edit().remove("seenReply."+id+".1").apply();}
+        report+=" navigation/targets/reselect/badges";
+    }
     public void onStart(){
         Bundle result=new Bundle();
         try{
@@ -73,6 +115,10 @@ public class AccessRunner extends Instrumentation {
             }else{
                 runOnMainSync(()->{a.fields.get("login").setText(args.getString("account"));a.fields.get("secret").setText(args.getString("demo"));});
                 go("auth","core");
+            }
+            navigation();
+            if("true".equals(args.getString("navbar"))){
+                result.putString("passed",report);finish(Activity.RESULT_OK,result);return;
             }
             go("history","core");go("open","core");back("core");
             go("nearby","nearby");go("shop","shop");go("edit","editor");keyboard();
