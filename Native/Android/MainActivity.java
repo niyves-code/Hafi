@@ -181,6 +181,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
         super.onRequestPermissionsResult(code,permissions,results);
+        if(code==97){notice(results.length>0 && results[0]==0?"Device alerts enabled.":"Notifications remain available in Hafi.");return;}
         if(code==NOTE){
             if(results.length>0&&results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED)recordNote();
             else notice("Microphone denied. Enable access in Settings or type a message.");
@@ -225,7 +226,7 @@ public final class MainActivity extends Activity {
         return 0;
     }
     void attach(android.net.Uri uri, Bitmap image)throws Exception {
-        if(!view.optString("route").equals("chat") && pictureCount()>=(view.optString("route").equals("core")?5:1)){notice("Photo limit reached.");return;}
+        if(!view.optString("route").equals("chat") && pictureCount()>=(view.optString("route").equals("core")||view.optString("orderPage").equals("issue")?5:1)){notice("Photo limit reached.");return;}
         if(uri!=null) {
             ImageDecoder.Source source=ImageDecoder.createSource(getContentResolver(),uri);
             image=ImageDecoder.decodeBitmap(source,(decoder,info,src)->{
@@ -338,7 +339,29 @@ public final class MainActivity extends Activity {
         }catch(Exception e){notice("Could not save PDF");}
         finally{pendingInvoice=null;}
     }
+    private final android.os.Handler clock=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable reconcileOrders=new Runnable(){
+        public void run(){
+            if(view!=null && java.util.Arrays.asList("queue","detail").contains(view.optString("orderPage")))apply("orderTick",0);
+            clock.postDelayed(this,20000);
+        }
+    };
+    @Override protected void onResume(){super.onResume();clock.post(reconcileOrders);}
+    @Override protected void onPause(){clock.removeCallbacks(reconcileOrders);super.onPause();}
+    void publishOrders(JSONArray notices){
+        if(notices==null || notices.length()==0)return;
+        if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=0)return;
+        android.app.NotificationManager manager=getSystemService(android.app.NotificationManager.class);
+        manager.createNotificationChannel(new android.app.NotificationChannel("orders","Order updates",android.app.NotificationManager.IMPORTANCE_DEFAULT));
+        for(int n=0;n<notices.length();n++){
+            android.app.Notification notification=new android.app.Notification.Builder(this,"orders")
+                .setSmallIcon(android.R.drawable.stat_notify_more).setContentTitle("Hafi · Order update")
+                .setContentText(notices.optString(n)).setAutoCancel(true).build();
+            manager.notify((int)System.currentTimeMillis()+n,notification);
+        }
+    }
     void act(String key,int i) {
+        if(view!=null && view.optBoolean("progress"))return;
         if(key.equals("note")){recordNote();return;}
         if(key.equals("playVoice")){playNote(i);return;}
         if(key.equals("voice")){language=i;capture(VOICE);return;}
@@ -366,11 +389,17 @@ public final class MainActivity extends Activity {
                 .setPositiveButton(credit?"Issue Credit Note":issue?"Issue":"Record payment",(d,n)->apply(key,i)).show();return;
         }
         if(key.equals("social")){Toast.makeText(this,"Social sign-in is coming soon",Toast.LENGTH_SHORT).show();return;}
-        if(key.equals("purchase")||key.equals("remove")){
-            boolean buy=key.equals("purchase");
-            new android.app.AlertDialog.Builder(this).setTitle(buy?"Record demo purchase?":"Remove this listing?")
-                .setMessage(buy?"No money will move.":"This item will be removed from your shop.")
-                .setNegativeButton("Cancel",null).setPositiveButton(buy?"Record purchase":"Remove",(d,n)->apply(key,i)).show();return;
+        if(key.equals("enablePush")){
+            if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=0)
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},97);
+            else notice("Device alerts enabled.");
+            return;
+        }
+        if(java.util.Arrays.asList("remove","o.approve","o.cancel","o.decline","o.cash","o.confirm","o.dispute").contains(key)){
+            String msg=key.equals("remove")?"Remove this listing?":key.equals("o.confirm")?"Confirm completion and release any held payment?":
+                key.equals("o.cash")?"Confirm you received the cash in person?":key.equals("o.approve")?"Confirm a full refund? Return any cash in person.":key.equals("o.dispute")?"Send this dispute to Hafi support?":"Cancel the order and refund any held payment?";
+            new android.app.AlertDialog.Builder(this).setMessage(msg)
+                .setNegativeButton("Back",null).setPositiveButton("Confirm",(d,n)->apply(key,i)).show();return;
         }
         if(key.equals("authMode")){act(i==0?"signin":"signup",0);return;}
         apply(key,i);
@@ -379,7 +408,7 @@ public final class MainActivity extends Activity {
         stopLocation();
         int offset=scroll==null?0:scroll.getScrollY();
         if(getCurrentFocus()!=null)getSystemService(InputMethodManager.class).hideSoftInputFromWindow(getCurrentFocus().getWindowToken(),0);
-        String old=view==null?"":view.optString("route")+state.optString("page");
+        String old=view==null?"":view.optString("route")+state.optString("page")+view.optString("orderPage");
         try {
             JSONObject packet=new JSONObject();
             if(field!=null)packet.put("core",field.getText().toString());
@@ -390,10 +419,15 @@ public final class MainActivity extends Activity {
             state=view.getJSONObject("state");saved=view.getString("session");
             if(view.getBoolean("signed"))getPreferences(0).edit().putString("market1",view.getString("storage")).apply();
             drawScreen();
+            publishOrders(view.optJSONArray("alerts"));
+            if(view.optBoolean("progress")){
+                add(body,new ProgressBar(this),20);
+                body.postDelayed(()->{if(!isDestroyed()&&!isFinishing()&&view.optBoolean("progress"))apply("o.result",0);},900);
+            }
             if(pendingLink!=null && view.optBoolean("signed")){verifyPending();return;}
             if(view.optString("route").equals("chat") && fields.containsKey("message") && !key.equals("blockUser") && !key.equals("reportUser")){
                 EditText box=fields.get("message");scroll.post(()->scroll.scrollTo(0,Math.max(0,box.getTop()-dp(295))));
-            } else if(old.equals(view.optString("route")+state.optString("page")) && !view.getJSONArray("blocks").toString().contains("\"kind\":\"error\""))
+            } else if(old.equals(view.optString("route")+state.optString("page")+view.optString("orderPage")) && !view.getJSONArray("blocks").toString().contains("\"kind\":\"error\""))
                 scroll.post(()->scroll.scrollTo(0,offset));
         } catch(Exception e){throw new IllegalStateException(e);}
     }
@@ -515,7 +549,7 @@ public final class MainActivity extends Activity {
             }
             case "tools":{
                 LinearLayout line=row(false);
-                if(!a.equals("listing")){
+                if(!a.equals("listing")&&!a.equals("evidence")){
                     TextView mic=pill("Voice",WHITE,GREEN,0,44,14);bind(mic,"voice",index);weight(line,mic,0);
                     String[] languages=new String[opts.length()];for(int i=0;i<opts.length();i++)languages[i]=opts.getString(i);
                     TextView lang=pill(title+" ▾",GREEN,MINT,0,44,13);
@@ -555,7 +589,7 @@ public final class MainActivity extends Activity {
                 box.setContentDescription(title);
                 if(a.equals("secret"))box.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
                 if(a.equals("login")&&view.optString("route").equals("signup"))box.setInputType(InputType.TYPE_CLASS_PHONE);
-                if(a.equals("price")||a.equals("discount")||a.equals("withholding")||a.equals("received")||a.equals("offer")||a.equals("otp"))box.setInputType(InputType.TYPE_CLASS_NUMBER);
+                if(a.equals("stock")||a.endsWith("Fee")||a.equals("price")||a.equals("discount")||a.equals("withholding")||a.equals("received")||a.equals("offer")||a.equals("otp"))box.setInputType(InputType.TYPE_CLASS_NUMBER);
                 if(a.equals("rate"))box.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
                 box.setFilters(new InputFilter[]{new InputFilter.LengthFilter(a.equals("description")||a.equals("askText")?600:150)});
                 fields.put(a,box);add(body,box,6);break;
@@ -624,10 +658,17 @@ public final class MainActivity extends Activity {
                 weight(r,txt(title,17,INK,true),0);
                 for(int j=-1;j<=1;j++){
                     TextView v=pill(j<0?"−":j==0?detail:"+",INK,0,0,40,j==0?17:23);
-                    if(j!=0){v.setContentDescription(j<0?"−1":"+1");bind(v,a,j);v.setBackground(bg(j<0?PAPER:MINT,24,0));}
+                    if(j!=0){v.setContentDescription(j<0?"−1":"+1");if(a.equals("o.adjust"))bind(v,j<0?"o.less":"o.more",index);else bind(v,a,j);v.setBackground(bg(j<0?PAPER:MINT,24,0));}
                     r.addView(v,dp(40),dp(40));
                 }
                 add(body,r,14);break;
+            }
+            case "event":{
+                LinearLayout event=row(false);pad(event,10,4);
+                event.addView(pill("✓",GREEN,MINT,0,28,16),dp(28),dp(28));
+                LinearLayout labels=row(true);
+                add(labels,txt(title,16,INK,true),0);add(labels,txt(detail,13,MUTED,false),2);
+                weight(event,labels,12);add(body,event,8);break;
             }
             case "card":case "row":{
                 LinearLayout r=row(false),col=row(true);boolean tap=k.equals("row");

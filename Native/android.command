@@ -20,5 +20,6 @@ if (( rebuild )); then
 fi
 adb -s "$serial" wait-for-device
 until [[ $(adb -s "$serial" shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; do sleep 1; done
-adb -s "$serial" install -r "$apk"
+until adb -s "$serial" shell service check package | grep -q 'package: found'; do sleep 1; done
+adb -s "$serial" install --no-incremental -r "$apk"
 adb -s "$serial" shell am start -W -n bi.hafi.nativepreview/.MainActivity

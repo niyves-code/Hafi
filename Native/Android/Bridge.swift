@@ -1,6 +1,7 @@
 import Foundation
 
 private struct Screen: Codable {
+    var flow=OrderFlow(),returnToOrder=false
     var market:Market
     var billingSales=false,billFrench=false,billID="",verified=""
     var paymentMethod=PayMethod.cash,billFilters=BillFilter()
@@ -28,8 +29,9 @@ private struct Screen: Codable {
     }
     var back:String {
         switch page {
+        case "orders":return flow.back ? "o.back":"shop"
         case "documents":return "shop"
-        case "document","unbilled":return "documents"
+        case "document","unbilled":return returnToOrder ? "resumeOrder":"documents"
         case "orderRef":return "document"
         case "response":return "nearby"
         case "chat":return "conversationBack"
@@ -115,6 +117,7 @@ private struct Screen: Codable {
     mutating func perform(_ key:String,_ index:Int,_ inputs:[String:String]){
         let k = key=="back" ? back:key
         error=""
+        if signed && orderAction(k,index,inputs){return}
         if page=="core" && core.page=="ask" && handleAsk(k,index,inputs){return}
         if page=="core",let input=inputs["core"] {
             if core.page=="ask" {core.part=input}
@@ -167,7 +170,7 @@ private struct Screen: Codable {
         case "edit","add":
             listing=k=="add" ? Listing():market.shop.listings[index]
             if k=="add" && market.shop.billing.qualified{listing.rate=TaxConfig.defaultVAT}
-            draft=["unit":listing.unit ?? "","discount":String(listing.discount ?? 0),"name":listing.name,"summary":listing.summary,"description":listing.details,"price":String(listing.price),"rate":listing.percent]
+            draft=["stock":String(listing.remaining),"unit":listing.unit ?? "","discount":String(listing.discount ?? 0),"name":listing.name,"summary":listing.summary,"description":listing.details,"price":String(listing.price),"rate":listing.percent]
             page="editor"
         case "chat":
             if let id=ChatService.open(&market,index){thread=id;chatOrigin="core";page="chat";draft=[:]}
@@ -187,7 +190,8 @@ private struct Screen: Codable {
         case "newPrice":
             if ChatService.send(&market,thread,offer:Int(text("offer")) ?? 0){draft=[:]}
             else{error="Enter a price and check your working days."}
-        case "acceptOffer":ChatService.accept(&market,thread)
+        case "acceptOffer":
+            if ChatService.accept(&market,thread),let o=market.trades.first(where:{$0.thread==thread}) {openFlow(o)}
         case "blockUser":ChatService.toggleBlock(&market,thread)
         case "reportUser":ChatService.report(&market,thread)
         case "pick":
@@ -196,6 +200,7 @@ private struct Screen: Codable {
             if let id=q.thread{ChatService.accept(&market,id)}
             else if let seller=q.seller,ChatService.blocked(market,seller){return}
             else {InvoiceService.accepted(&market,order:core.current,quote:index)}
+            if let o=market.trades.first(where:{$0.ask==request.key}) {openFlow(o)}
         case "requestTabs","nearby":
             core.perform("history")
             page=k=="nearby" || index==1 ? "nearby":"core";draft=[:]
@@ -235,11 +240,11 @@ private struct Screen: Codable {
                 rating=record.review?.shop ?? 0;serviceRating=record.review?.service ?? 0
                 reviewPhoto=record.review?.photo;draft=["review":record.review?.text ?? ""];page=k
             }
-        case "ratingBack":page="invoice";draft=[:]
+        case "ratingBack":page=returnToOrder ? "orders":"invoice";draft=[:]
         case "stars":rating=index+1
         case "serviceStars":serviceRating=index+1
         case "saveReview":
-            if let r=invoice,market.rate(r.id,shop:rating,service:serviceRating,text:text("review"),photo:reviewPhoto){page="invoice";draft=[:]}
+            if let r=invoice,market.rate(r.id,shop:rating,service:serviceRating,text:text("review"),photo:reviewPhoto){page=returnToOrder ? "orders":"invoice";draft=[:]}
             else{error="Rate the shop and the service on a completed order within the edit window."}
         case "generate":
             listing.name=text("name")
@@ -253,34 +258,41 @@ private struct Screen: Codable {
             listing.name=text("name");listing.summary=text("summary");listing.details=text("description")
             listing.unit=text("unit");listing.discount=text("discount").isEmpty ? 0:Int(text("discount")) ?? -1
             listing.price=Int(text("price")) ?? -1;listing.rate=Listing.parseRate(text("rate")) ?? -1
-            if listing.valid {market.save(listing);page="shop";draft=[:]}else{error="Complete the listing. Use a whole price and 0–100% tax."}
+            if !listing.service {
+                guard let count=Int(text("stock")),(market.reserved(listing.id)...999999999).contains(count) else{error="Check stock and pending orders.";return}
+                listing.stock=count
+            }
+            if market.canSave(listing) {market.save(listing);page="shop";draft=[:]}else{error="Check price, tax and stock. Keep the listing type for open orders."}
         case "toggle":market.shop.listings[index].enabled.toggle()
-        case "remove":market.shop.listings.remove(at:index)
+        case "remove":if market.inUse(market.shop.listings[index].id){error="Finish open orders before removing this listing."}else{market.shop.listings.remove(at:index)}
         case "details":selected=index;page=k;month=Days.start(Days.today)
         case "purchase":
             let (seller,item)=market.visible[selected]
-            if seller != market.current && item.available && !market.members[seller].profile.days.isEmpty {
-                market.log(seller:seller,item:item,date:Days.today);origin="shop";page="historyBills"
-            }
+            guard seller != market.current else{return}
+            flow=OrderFlow();flow.product(&market,seller,item);page="orders";draft=[:]
         case "invoice":selected=index;page=k
         case "period":period=index
         case "sales":sales=index==1
         case "language","area":core.perform(k,value:index)
         default:
             if (k=="undo" || k=="close") && !InvoiceService.withdraw(&market){return}
-            if k=="collect",let r=core.selected,r.collected==nil {market.recordPickup(r)}
+            if k=="collect",let r=core.selected,InvoiceService.canReopen(market,r),r.collected==nil {market.recordPickup(r)}
             page="core"
             if k=="reply" {buyer=false}
             core.perform(k,value:index,provider:market.shop)
         }
     }
     var blocks:[Block] {
+        if page=="orders" {return flow.blocks(market)}
         if ["document","documents","unbilled","orderRef"].contains(page){return documentBlocks()}
         if page=="core" && core.page=="ask"{return askBlocks}
         if page=="core" && core.page=="history" {
             return [Block("hero","Requests","Your Asks and nearby opportunities"),requestTabs]+Array(core.blocks.dropFirst())
         }
         if page=="core" && core.page != "quote" {
+            if let r=core.selected,let order=market.trades.first(where:{$0.ask != nil && $0.ask==r.key}) {
+                return core.blocks.filter{!["undo","close","collect"].contains($0.action)}+[Block("button",order.placed==nil && !order.closed ? "Continue checkout":"View order","","askOrder")]
+            }
             if let r=core.selected,!InvoiceService.canReopen(market,r){return core.blocks.filter{!["undo","close"].contains($0.action)}}
             return core.blocks
         }
@@ -343,6 +355,7 @@ private struct Screen: Codable {
             if let room=ChatService.room(market,thread){
                 hero(room.name,room.subtitle)
                 card(price(room.quote.total),room.quote.info)
+                if market.trades.contains(where:{$0.thread==thread && ($0.placed != nil || $0.buyer==market.current)}){button("View order","chatOrder")}
                 if room.pending && !room.blocked {
                     if room.buying {button("Accept offer","acceptOffer")}
                     else {field("New price · BIF","offer");button("Send offer","newPrice",link:true)}
@@ -388,8 +401,10 @@ private struct Screen: Codable {
             hero("Notifications","On this device")
             toggle("In-app notifications","notifications",market.me.notifications)
             if market.me.notifications {
+                button("Enable device notifications","enablePush",link:true)
+                for n in NotificationService.inbox(market){card(n.message,n.detail)}
                 if market.purchases.isEmpty && core.orders.isEmpty {note("No activity yet.")}
-                for r in core.orders {card(r.label,"\(r.quotes.count) quotes")}
+                for r in core.orders where r.orderOnly != true {card(r.label,"\(r.quotes.count) quotes")}
                 for r in market.purchases {card(r.issued ? "Invoice ready":"Purchase",r.item)}
             }
         case "settings":
@@ -415,6 +430,14 @@ private struct Screen: Codable {
         case "shop":
             hero("Shop",buyer ? "Discover services and goods":market.shop.name)
             choice("","role",["Shop owner","Buyer"],buyer ? 1:0)
+            if buyer {
+                row("My Orders","Track deliveries and bookings","ordersBuyer")
+                row("Cart","Goods by seller","ordersCart")
+            }else{
+                row("Order management","New orders, fulfilment and returns","ordersSeller")
+                row("Delivery jobs","Pickup and delivery","ordersRider")
+                row("Delivery settings","Fees and vehicle","ordersFees")
+            }
             row("Invoices",buyer ? "Receipts, tax invoices and credit notes":"Drafts, payments and credit notes","listBills")
             if buyer {
                 card(price(market.purchases.reduce(0){$0+$1.total}),"Total spent · All time")
@@ -447,6 +470,7 @@ private struct Screen: Codable {
             else {b.append(Block("tools","","","listing"))}
             button("Generate with AI","generate",link:true)
             if listing.generated==true {note("AI suggested · Edit both descriptions below")}
+            if !listing.service{field("Units in stock","stock")}
             field("Short description","summary");field("Description","description");field("Price before tax · BIF","price");field("Unit (e.g. hour, bag)","unit");field("Discount per unit · FBu","discount");field("Taxes · %","rate")
             toggle("Available","availability",listing.available);toggle("Listing enabled","publish",listing.enabled)
             button("Save listing","saveListing")
@@ -460,7 +484,7 @@ private struct Screen: Codable {
             card(item.summary,item.details)
             card(price(item.total),"Subtotal "+price(item.net)+" · Taxes "+item.percent+"%  "+price(item.tax))
             calendar(provider)
-            if seller==market.current {note("Your listing · Edit in Shop owner")} else if item.available && !provider.days.isEmpty {button("Simulate purchase","purchase")}else{note("Unavailable")}
+            if seller==market.current {note("Your listing · Edit in Shop owner")} else if item.available && (item.service ? !provider.days.isEmpty:item.remaining>0) {button(item.service ? "Book a slot":"Add to cart","purchase")}else{note("Unavailable")}
         case "historyBills":
             hero("History & invoices","All purchases on this device")
             if market.purchases.isEmpty {note("No purchases yet.")}
@@ -527,6 +551,7 @@ private struct Screen: Codable {
     }
 }
 private struct Display: Encodable {
+    let progress:Bool,orderPage:String,alerts:[String]
     let unread:Int
     let state:Desk
     let tabs:[String]
@@ -547,17 +572,22 @@ public func hafi(_ state: UnsafePointer<CChar>, _ action: UnsafePointer<CChar>, 
     let data=Data(String(cString:state).utf8), key=String(cString:action)
     let dec=JSONDecoder(), enc=JSONEncoder()
     var ui:Screen
+    var notices=0,viewer = -1
     if key=="start" {
         ui=Screen(market:(try? dec.decode(Market.self,from:data)) ?? Market(old:try? dec.decode(Desk.self,from:data)))
-        ui.market.installSeeds()
+        ui.market.installSeeds();ui.market.installOrderSamples();OrderService.reconcile(&ui.market)
     } else {
         guard let prior=try? dec.decode(Screen.self,from:data) else{return nil}
         ui=prior
+        notices=ui.market.orderNotices.count
+        if ui.signed {viewer=ui.market.current}
+        OrderService.reconcile(&ui.market)
         let input=(try? dec.decode([String:String].self,from:Data(String(cString:field).utf8))) ?? [:]
         ui.perform(key,Int(number),input)
     }
     guard let session=try? enc.encode(ui),let store=try? enc.encode(ui.market) else{return nil}
-    let model=Display(unread:ui.signed ? ChatService.unread(ui.market):0,state:ui.core,tabs:ui.core.tabs,tab:ui.tab,blocks:ui.blocks,message:ui.core.message,signed:ui.signed,back:ui.back,route:ui.page,invoice:ui.pdf,dueAmount:ui.bill?.amount ?? 0,session:String(decoding:session,as:UTF8.self),storage:String(decoding:store,as:UTF8.self))
+    let alerts=ui.signed && viewer==ui.market.current && ui.market.me.notifications ? ui.market.orderNotices.prefix(max(0,ui.market.orderNotices.count-notices)).filter{$0.user==viewer}.map{$0.message}:[]
+    let model=Display(progress:ui.page=="orders" && ui.flow.page=="processing",orderPage:ui.page=="orders" ? ui.flow.page:"",alerts:alerts,unread:ui.signed ? ChatService.unread(ui.market):0,state:ui.core,tabs:ui.core.tabs,tab:ui.tab,blocks:ui.blocks,message:ui.core.message,signed:ui.signed,back:ui.back,route:ui.page,invoice:ui.pdf,dueAmount:ui.bill?.amount ?? 0,session:String(decoding:session,as:UTF8.self),storage:String(decoding:store,as:UTF8.self))
     guard let bytes=try? enc.encode(model) else{return nil}
     return strdup(String(decoding:bytes,as:UTF8.self))
 }
@@ -724,7 +754,7 @@ private extension Screen {
                         button("Record partial payment","partialPayment")
                         button("Mark as paid","payInFull",primary:true)
                     }
-                    button("Issue Credit Note","credit")
+                    if market.trades.contains(where:{$0.bill==b.id}) {note("Manage refunds from the order.")} else {button("Issue Credit Note","credit")}
                 }
             }
             if b.kind == .invoice{
@@ -733,5 +763,42 @@ private extension Screen {
         }else{note("Document unavailable.")}
         if !error.isEmpty{blocks.insert(Block("error",error),at:min(blocks.count,1))}
         return blocks
+    }
+}
+
+private extension Screen {
+    mutating func openFlow(_ o:Trade){
+        flow=OrderFlow();flow.show(market,o)
+        page="orders";draft=[:]
+    }
+    mutating func orderAction(_ key:String,_ index:Int,_ input:[String:String])->Bool {
+        if ["ask","history","shop","more","listBills","invoice","verifyLink"].contains(key){returnToOrder=false}
+        let roots=["ordersBuyer":"buyer","ordersSeller":"seller","ordersRider":"rider","ordersCart":"cart","ordersFees":"fees"]
+        if let role=roots[key] {flow=OrderFlow(role);page="orders";draft=[:];return true}
+        if key=="askOrder",let r=core.selected,let o=market.trades.first(where:{$0.ask==r.key && $0.buyer==market.current}) {openFlow(o);return true}
+        if key=="chatOrder",let o=market.trades.first(where:{$0.thread==thread && $0.party(market.current)}) {openFlow(o);return true}
+        if key=="resumeOrder"{page="orders";returnToOrder=false;return true}
+        guard page=="orders" else{return false}
+        for k in ["destination","reason","vehicle","rideFee","deliveryFee"] {if let v=input[k]{flow.fields[k]=v}}
+        if key=="attached",flow.page=="issue",let photo=attachment(input),flow.photos.count<5 {flow.photos.append(photo);return true}
+        if key=="orderTick"{return true}
+        guard key.hasPrefix("o.") else{return false}
+        if let o=flow.order(market) {
+            switch key {
+            case "o.chat":
+                thread=o.thread;chatOrigin="orders";page="chat";draft=[:];ChatService.markRead(&market,thread);return true
+            case "o.bill","o.credit":
+                if let id=key=="o.bill" ? o.bill:o.credit {returnToOrder=true;showBill(id)}
+                return true
+            case "o.rate":
+                if let i=market.purchases.firstIndex(where:{$0.id==o.id}) {
+                    selected=i;returnToOrder=true;page="invoice";perform("rating",0,[:])
+                }
+                return true
+            default:break
+            }
+        }
+        flow.update(&market,key,index)
+        return true
     }
 }
