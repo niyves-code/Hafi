@@ -132,3 +132,33 @@ AIService.suggest(&invalid)
 invalid.quantity="99999999999999999"
 precondition(invalid.problem != nil && invalid.count<=9999)
 print("Product-specific price checks, migration with an extra account and quantity limits passed.")
+
+var social=Market()
+let sellerID=2
+let service=social.members[sellerID].profile.listings[0]
+social.toggleSave(sellerID,favorite:false)
+precondition(!social.me.bookmarks!.contains(sellerID) && social.me.favorites!.contains(sellerID))
+social.askAgain(sellerID)
+precondition(social.desk.draft.target==sellerID)
+let cancelled=social.purchases.first{$0.cancelled==true}!
+precondition(!social.rate(cancelled.id,shop:5,service:5))
+social.log(seller:0,item:service,date:end)
+precondition(!social.rate(social.purchases[0].id,shop:5,service:5))
+social.log(seller:sellerID,item:service,date:end)
+let order=social.purchases[0].id
+let before=social.stars(sellerID).count
+precondition(!social.rate(order,shop:6,service:4,today:end))
+precondition(social.rate(order,shop:3,service:5,today:end))
+precondition(social.rate(order,shop:4,service:4,today:end+6))
+precondition(!social.rate(order,shop:5,service:4,today:end+7))
+precondition(social.stars(sellerID).count==before+1)
+precondition(!social.replyReview(order,"no"))
+social.current=sellerID
+precondition(!social.rate(order,shop:5,service:4,today:end))
+precondition(social.replyReview(order,"Thank you") && !social.replyReview(order,"Again"))
+social.reportReview(order,"Fake")
+precondition(social.records[0].review?.flags[sellerID]=="Fake")
+var high=Stars(buckets:[0,0,0,40,160]),single=Stars(buckets:[0,0,0,0,1])
+precondition(high.quality>single.quality && high.top && !single.top)
+precondition(social.shop.opened==nil)
+print("Verified purchase ratings, seven-day edits, owner replies, reports, saves and ranking passed.")

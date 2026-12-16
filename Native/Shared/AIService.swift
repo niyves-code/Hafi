@@ -161,11 +161,11 @@ struct Match {
     var warning:String?
 }
 extension AIService {
-    static func match(_ draft:AskDraft,offers:[(Int,Provider,Listing)],history:[Record],asks:[Request],today:Int)->[Match] {
+    static func match(_ draft:AskDraft,offers:[(Int,Provider,Listing,Double)],history:[Record],asks:[Request],today:Int)->[Match] {
         var result=[Match]()
         let query=Set(clean(draft.query).split(separator:" ").filter{$0.count>=3})
         let prior=history.filter{($0.category ?? category($0.item))==draft.category}
-        for (seller,p,item) in offers where item.enabled {
+        for (seller,p,item,base) in offers where item.enabled {
             let common=query.intersection(clean(item.name).split(separator:" "))
             guard category(item.name)==draft.category, draft.category != "Other" || !common.isEmpty else{continue}
             guard compatible(draft.query,with:item.name,category:draft.category) else{continue}
@@ -173,7 +173,7 @@ extension AIService {
             let available=wait==0 ? "Today" : wait==7 ? "Unavailable":Days.text(today+wait)
             let cost=item.total*draft.count
             let records=prior.filter{$0.seller==seller}
-            let best=records.first{$0.cancelled != true && ($0.rating ?? 0)>=4}
+            let best=records.first{$0.cancelled != true && ($0.rating ?? 0)>=RankingConfig.good}
             var reasons=[String](), warnings=[String]()
             if let best,let rating=best.rating {
                 reasons.append("You rated \(rating)/5 · \(Days.text(best.date,monthOnly:true)) · paid \(Desk().money(best.total))")
@@ -181,20 +181,17 @@ extension AIService {
                 reasons.append("Responded to a past Ask")
             }
             if records.contains(where:{$0.cancelled==true}) {warnings.append("Past order cancelled")}
-            if let rating=records.compactMap({$0.rating}).min(),rating<=2 {warnings.append("You rated \(rating)/5")}
+            if let rating=records.compactMap({$0.rating}).min(),rating<=RankingConfig.bad {warnings.append("You rated \(rating)/5")}
             if wait>0 && !records.isEmpty{warnings.append("Off today")}
             if let high=Int(draft.high),cost>high{warnings.append("Over budget")}
             if wait>0 && wait<7 && draft.urgency<2 && records.isEmpty {warnings.append("Later than requested")}
             let near=clean(draft.address).contains(clean(p.area))
             if near && reasons.isEmpty {reasons.append("Same neighbourhood")}
-            let distance=p.km ?? 5, rating=p.stars ?? 3
-            let pricePenalty=min(5,Double(cost)/20000.0)
-            let timing=Double(wait)*(draft.urgency<2 ? 8:2)
-            var score=rating*2-distance-pricePenalty-timing
-            score += (near ? 2:0)+(best == nil ? 0:3)-Double(warnings.count)*5
-            score += Double(common.count)*6
-            if let min=Int(draft.low),cost<min {score-=1}
-            let q=Quote(shop:p.name,total:cost,minutes:wait*1440,seller:seller,km:p.km,availability:available,tax:item.tax*draft.count,reason:reasons.joined(separator:" · "))
+            typealias C=RankingConfig
+            var score=base-min(C.maxPricePenalty,Double(cost)/C.priceScale)
+            score += (near ? C.sameArea:0)+(best == nil ? 0:C.repeatBuyer)-Double(warnings.count)*C.caution
+            if let min=Int(draft.low),cost<min {score-=C.underMinimum}
+            let q=Quote(shop:p.name,total:cost,minutes:wait*1440,listingID:item.id,seller:seller,km:p.km,availability:available,tax:item.tax*draft.count,reason:reasons.joined(separator:" · "))
             result.append(Match(quote:q,score:score,days:wait,warning:warnings.isEmpty ? nil:warnings.joined(separator:" · ")))
         }
         var seen=Set<Int>()
@@ -219,7 +216,7 @@ extension AIService {
 extension Market {
     func matches(_ draft:AskDraft,today:Int=Days.today)->[Match] {
         guard !draft.query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !draft.photos.isEmpty else{return []}
-        let offers=visible.filter{$0.0 != current}.map{($0.0,members[$0.0].profile,$0.1)}
+        let offers=visible.filter{$0.0 != current}.map{($0.0,members[$0.0].profile,$0.1,score($0.0,$0.1,today))}
         return AIService.match(draft,offers:offers,history:purchases,asks:desk.orders,today:today)
     }
     mutating func submit(_ draft:AskDraft) {

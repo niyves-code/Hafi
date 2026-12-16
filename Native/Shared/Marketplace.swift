@@ -72,6 +72,7 @@ struct Provider: Codable, Equatable {
     var days:[Int] = [0,1,2,3,4]
     var listings:[Listing] = []
     var stars:Double?, km:Double?
+    var sampleCounts:[Int]?, opened:Int?
     var reputation:String {
         guard let stars,let km else{return "New provider"}
         return "★ \(stars)  ·  \(km) km"
@@ -86,6 +87,7 @@ struct Member: Codable, Equatable {
     var identity:String, verifier:String, first:String, middle:String, last:String
     var profile:Provider
     var desk = Desk(english:true)
+    var bookmarks:Set<Int>?, favorites:Set<Int>?
     var notifications = true
     var fullName:String {[first,middle,last].filter{!$0.isEmpty}.joined(separator:" ")}
 }
@@ -94,6 +96,7 @@ struct Record: Codable, Equatable, Identifiable {
     var id:String, buyer:Int, seller:Int, provider:String, area:String, item:String, date:Int, amount:Int, tax:Int
     var issued:Bool, sample:Bool=false
     var cancelled:Bool?, rating:Int?, category:String?
+    var review:Review?, listingID:String?
     var outcome:String {cancelled==true ? "Cancelled · No charge":"Completed"+(rating.map{" · You rated \($0)/5"} ?? "")}
     var total:Int {cancelled==true ? 0:amount+tax}
     var title:String {"HF-"+id}
@@ -154,7 +157,7 @@ struct Market: Codable, Equatable {
         guard Self.phoneOK(phone),!token.isEmpty,!members.contains(where:{$0.identity==phone}),
               clean.count==3,!clean[0].isEmpty,!clean[2].isEmpty else{return false}
         current=members.count
-        members.append(Member(identity:phone,verifier:token,first:clean[0],middle:clean[1],last:clean[2],profile:Provider(name:clean[0]+"’s shop",area:"Kinama")))
+        members.append(Member(identity:phone,verifier:token,first:clean[0],middle:clean[1],last:clean[2],profile:Provider(name:clean[0]+"’s shop",area:"Kinama",opened:Days.today)))
         return true
     }
     mutating func save(_ listing:Listing) {
@@ -164,12 +167,12 @@ struct Market: Codable, Equatable {
     }
     mutating func log(seller:Int,item:Listing,date:Int,issued:Bool=true,sample:Bool=false){
         let owner=members[seller].profile
-        records.insert(Record(id:UUID().uuidString.prefix(8).uppercased(),buyer:current,seller:seller,provider:owner.name,area:owner.area,item:item.name,date:date,amount:item.price,tax:item.tax,issued:issued,sample:sample),at:0)
+        records.insert(Record(id:UUID().uuidString.prefix(8).uppercased(),buyer:current,seller:seller,provider:owner.name,area:owner.area,item:item.name,date:date,amount:item.price,tax:item.tax,issued:issued,sample:sample,listingID:item.id),at:0)
     }
     mutating func recordPickup(_ r:Request){
         guard let choice=r.chosen,r.quotes.indices.contains(choice) else{return}
         let q=r.quotes[choice]
-        records.insert(Record(id:UUID().uuidString.prefix(8).uppercased(),buyer:current,seller:q.seller ?? -1,provider:q.shop,area:r.area,item:r.label,date:Days.today,amount:q.total-(q.tax ?? 0),tax:q.tax ?? 0,issued:q.seller != nil,category:r.category),at:0)
+        records.insert(Record(id:UUID().uuidString.prefix(8).uppercased(),buyer:current,seller:q.seller ?? -1,provider:q.shop,area:r.area,item:r.label,date:Days.today,amount:q.total-(q.tax ?? 0),tax:q.tax ?? 0,issued:q.seller != nil,category:r.category,listingID:q.listingID),at:0)
     }
     func report(_ period:Int,sales:Bool=false,today:Int=Days.today)->Summary {
         let range=Days.period(period,until:today)

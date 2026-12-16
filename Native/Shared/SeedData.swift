@@ -3,6 +3,7 @@ import Foundation
 // The only fixture source. Replace this bootstrap when accounts come from the server.
 extension Market {
     mutating func installSeeds(today:Int=Days.today) {
+        defer {installReviews(today)}
         guard seedVersion == nil else{return}
         let daily=Array(0...6), weekdays=Array(0...4), regular=Array(0...5)
         func item(_ name:String,_ summary:String,_ price:Int,_ rate:Int=0,goods:Bool=false,disabled:Bool=false)->Listing {
@@ -76,5 +77,32 @@ extension Market {
         past.insert(Request(part:"Two bags of cement",amount:2,area:"Kinama",due:2,quotes:[Quote(shop:shops[9].name,total:113280,minutes:30,seller:ids[10],km:shops[9].km,availability:"This week",tax:17280)],category:"Building materials",date:today),at:0)
         past.insert(Request(part:"School uniform alteration",amount:1,area:"Kinama",due:2,category:"Other",date:today),at:0)
         desk.orders += past
+    }
+
+    private mutating func installReviews(_ today:Int) {
+        guard seedVersion==2 else{return}
+        let providers=members.indices.filter{$0==0 || members[$0].identity.isEmpty}
+        guard providers.count>=13 else{return}
+        members[0].favorites=[providers[2],providers[6]]
+        members[0].bookmarks=[providers[2],providers[9]]
+        for (i,seller) in providers.enumerated(){
+            let p=members[seller].profile
+            let count=i==4 ? 200:10*(i+1)
+            let fours=Int(((5-(p.stars ?? 5))*Double(count)).rounded())
+            members[seller].profile.sampleCounts=[0,0,0,fours,count-fours]
+        }
+        for i in records.indices where records[i].sample && records[i].buyer==0 {
+            let order=records[i]
+            guard let value=order.rating,order.cancelled != true else{continue}
+            let text=value==2 ? "The repair took longer than agreed.":"Friendly service and clear pricing."
+            records[i].review=Review(shop:value,service:value,written:order.date,text:text,reply:value==5 ? "Thank you for coming back!":nil)
+            records[i].listingID=members[order.seller].profile.listings.first{$0.name==order.item}?.id
+        }
+        if let item=members[0].profile.listings.first {
+            let customer=providers[1]
+            let order=Record(id:"DEMO-R1",buyer:customer,seller:0,provider:members[0].profile.name,area:"Kinama",item:item.name,date:today-2,amount:item.price,tax:item.tax,issued:true,sample:true,rating:5,review:Review(shop:5,service:4,written:today-1,text:"Arrived on time and explained the repair."),listingID:item.id)
+            records.append(order)
+        }
+        seedVersion=3
     }
 }

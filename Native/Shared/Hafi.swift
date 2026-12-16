@@ -4,6 +4,7 @@ struct Quote: Codable, Equatable {
     var shop: String
     var total: Int
     var minutes: Int
+    var listingID:String?
     var manual:Bool?
     var seller:Int?, km:Double?, availability:String?, tax:Int?, reason:String?, chat:[String]?
     var info:String {
