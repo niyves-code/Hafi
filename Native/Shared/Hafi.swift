@@ -134,11 +134,10 @@ struct Desk: Codable, Equatable {
                 for (i,q) in r.quotes.enumerated() where r.chosen == nil || r.chosen == i {
                     b.append(Block("card",q.shop+" · "+money(q.total),q.info))
                     if let reason=q.reason {b.append(Block("note","AI suggested · "+reason))}
-                    button("Chat","chat",i,secondary:true)
+                    if q.seller != nil {button("Chat","chat",i,secondary:true)}
                     if r.pending {button("Accept","pick",i)}
                 }
                 if r.pending {
-                    if r.acceptsQuote { button(t("Répondre comme vendeur","Reply from my shop"),"reply",current,secondary:true) }
                     button(t("Copier pour WhatsApp","Copy French message"),"copy",secondary:true)
                 } else if r.collected == nil {
                     b.append(Block("note",t("Vérifiez avant de payer.","Check the work or goods before paying.")))

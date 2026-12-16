@@ -11,6 +11,10 @@ import Foundation
             state=response["session"] as! String
             return response
         }
+        func deskFromResponse(_ response:[String:Any])throws->Desk {
+            let data=try JSONSerialization.data(withJSONObject:response["state"]!)
+            return try JSONDecoder().decode(Desk.self,from:data)
+        }
         try step("start");try step("signup")
         try step("auth",0,["login":"+257 00000001","secret":"test"])
         let bad=try step("verify",0,["otp":"000000"])
@@ -33,6 +37,20 @@ import Foundation
         try step("purchase")
         let invoice=try step("invoice",0)
         precondition((invoice["invoice"] as! [String]).count==10)
+        try step("rating");try step("stars",4);try step("serviceStars",3)
+        try step("attached",0,["result":"review.jpg"])
+        let rated=try step("saveReview",0,["review":"Very helpful"])
+        let ratedStore=try JSONDecoder().decode(Market.self,from:Data((rated["storage"] as! String).utf8))
+        precondition(ratedStore.purchases[0].review?.shop==5 && ratedStore.purchases[0].review?.service==4)
+        precondition(ratedStore.purchases[0].review?.photo?.file=="review.jpg")
+        let seller=ratedStore.purchases[0].seller
+        try step("heart",seller);try step("bookmark",seller)
+        let menu=try step("more")
+        precondition((menu["blocks"] as! [[String:Any]]).contains{($0["action"] as? String)=="favorites"})
+        let saved=try step("favorites")
+        precondition((saved["blocks"] as! [[String:Any]]).contains{($0["title"] as? String)=="Ask again"})
+        let again=try deskFromResponse(step("again",seller))
+        precondition(again.draft.target==seller)
         try step("shop");try step("reports")
         for i in 0..<5 {try step("period",i)}
         try step("profile");try step("weekday",1);try step("month",1)
@@ -57,7 +75,7 @@ import Foundation
         try step("chat",0)
         try step("sendChat",0,["message":"When?"])
         let chat=try desk(step("back"))
-        precondition(chat.selected?.quotes[0].chat==["When?"])
+        precondition(chat.selected?.quotes[0].messages?.first?.body=="When?")
         try step("pick",0)
         let done=try desk(step("collect"))
         precondition(done.selected?.collected==true)
@@ -65,6 +83,23 @@ import Foundation
         try step("ask")
         let review=try desk(step("submit",0,["askText":"forfait"]))
         precondition(!review.draft.question.isEmpty && review.page=="ask")
+        try step("history");try step("requestTabs",1)
+        try step("filterCategory",1);try step("filterDistance",0);try step("filterUrgency",1)
+        try step("respond",0)
+        let response=try step("respondNow",0,["message":"I can help","offer":"12000"])
+        precondition(response["route"] as! String=="chat")
+        try step("newPrice",0,["offer":"10000"])
+        try step("voiceNote",0,["result":"demo.m4a"])
+        try step("attached",0,["result":"demo.jpg"])
+        try step("located",0,["result":"Kinama"])
+        try step("chats")
+        let filtered=try step("findChat",0,["chatQuery":"Aline"])
+        precondition((filtered["blocks"] as! [[String:Any]]).contains{($0["kind"] as? String)=="thread"})
+        try step("openRoom",0)
+        try step("reportUser")
+        let blocked=try step("blockUser")
+        precondition((blocked["blocks"] as! [[String:Any]]).contains{($0["title"] as? String)=="Messaging blocked"})
+        print("Android favorites, reviews, nearby filters, seller chat, media actions, offer, moderation and search passed.")
         print("Android bridge checks passed for registration, OTP, listing management, purchase and invoice, filters, availability, and returning login.")
     }
 }

@@ -99,6 +99,63 @@ public final class MainActivity extends Activity {
         spec.clearPassword();
         return android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP);
     }
+    static final int NOTE=58;
+    android.media.MediaRecorder recorder;
+    android.media.MediaPlayer playing;
+    String noteName;
+    android.app.AlertDialog recording;
+    void stopPlaying(){
+        if(playing!=null){playing.release();playing=null;}
+    }
+    void finishNote(boolean send){
+        if(recorder==null)return;
+        boolean saved=false;
+        try{recorder.stop();saved=true;}catch(RuntimeException e){if(send)notice("Record a longer note.");}
+        recorder.release();recorder=null;
+        if(recording!=null)recording.dismiss();
+        if(send&&saved){extra.put("result",noteName);apply("voiceNote",0);}
+        else deleteFile(noteName);
+    }
+    void recordNote(){
+        stopPlaying();
+        if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},NOTE);return;
+        }
+        try {
+            noteName=java.util.UUID.randomUUID().toString()+".m4a";
+            recorder=new android.media.MediaRecorder();
+            recorder.setAudioSource(android.media.MediaRecorder.AudioSource.MIC);
+            recorder.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4);
+            recorder.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC);
+            recorder.setOutputFile(getFileStreamPath(noteName).getPath());
+            recorder.prepare();recorder.start();
+            recording=new android.app.AlertDialog.Builder(this).setTitle("Recording voice note")
+                .setMessage("Up to 60 seconds. Tap Send to finish.")
+                .setPositiveButton("Send",(d,n)->finishNote(true))
+                .setNegativeButton("Discard",(d,n)->finishNote(false))
+                .setOnCancelListener(d->finishNote(false)).show();
+            final String active=noteName;
+            scroll.postDelayed(()->{if(recorder!=null&&active.equals(noteName)){
+                finishNote(false);notice("Recording limit reached. Try a shorter voice note.");
+            }},60000);
+        }catch(Exception e){finishNote(false);notice("Microphone unavailable. Type a message instead.");}
+    }
+    void playNote(int index){
+        if(playing!=null){stopPlaying();return;}
+        JSONArray blocks=view.optJSONArray("blocks");
+        for(int i=0;i<blocks.length();i++){
+            JSONObject block=blocks.optJSONObject(i);String kind=block.optString("kind");
+            if(!kind.equals("chatTools")&&!kind.equals("audioFiles"))continue;
+            String file=block.optJSONArray("items").optString(index);
+            try {
+                playing=new android.media.MediaPlayer();
+                playing.setDataSource(getFileStreamPath(file).getPath());
+                playing.setOnCompletionListener(p->stopPlaying());playing.prepare();playing.start();
+            }catch(Exception e){stopPlaying();notice("Couldn’t play this note.");}
+            return;
+        }
+    }
+    @Override protected void onStop(){finishNote(false);stopPlaying();super.onStop();}
     static final int VOICE=51,CAMERA=52,LOCATION=53,IMAGE=54;
     final java.util.Map<String,String> extra=new java.util.HashMap<>();
     android.location.LocationListener fix;
@@ -123,6 +180,11 @@ public final class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
         super.onRequestPermissionsResult(code,permissions,results);
+        if(code==NOTE){
+            if(results.length>0&&results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED)recordNote();
+            else notice("Microphone denied. Enable access in Settings or type a message.");
+            return;
+        }
         if(results.length>0 && results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED){capture(code);return;}
         notice(code==VOICE?"Microphone denied. Enable it in Settings or type your Ask.":code==CAMERA?"Camera denied. Choose a photo or enable Camera in Settings.":"Location denied. Type an address or enable Location in Settings.");
     }
@@ -162,7 +224,7 @@ public final class MainActivity extends Activity {
         return 0;
     }
     void attach(android.net.Uri uri, Bitmap image)throws Exception {
-        if(pictureCount()>=(view.optString("route").equals("editor")?1:5)){notice("Photo limit reached.");return;}
+        if(!view.optString("route").equals("chat") && pictureCount()>=(view.optString("route").equals("core")?5:1)){notice("Photo limit reached.");return;}
         if(uri!=null) {
             ImageDecoder.Source source=ImageDecoder.createSource(getContentResolver(),uri);
             image=ImageDecoder.decodeBitmap(source,(decoder,info,src)->{
@@ -232,6 +294,8 @@ public final class MainActivity extends Activity {
         finally{pdf.close();pendingInvoice=null;}
     }
     void act(String key,int i) {
+        if(key.equals("note")){recordNote();return;}
+        if(key.equals("playVoice")){playNote(i);return;}
         if(key.equals("voice")){language=i;capture(VOICE);return;}
         if(key.equals("camera")){capture(CAMERA);return;}
         if(key.equals("image")){capture(IMAGE);return;}
@@ -266,7 +330,9 @@ public final class MainActivity extends Activity {
             state=view.getJSONObject("state");saved=view.getString("session");
             if(view.getBoolean("signed"))getPreferences(0).edit().putString("market1",view.getString("storage")).apply();
             drawScreen();
-            if(old.equals(view.optString("route")+state.optString("page")) && !view.getJSONArray("blocks").toString().contains("\"kind\":\"error\""))
+            if(view.optString("route").equals("chat") && fields.containsKey("message") && !key.equals("blockUser") && !key.equals("reportUser")){
+                EditText box=fields.get("message");scroll.post(()->scroll.scrollTo(0,Math.max(0,box.getTop()-dp(295))));
+            } else if(old.equals(view.optString("route")+state.optString("page")) && !view.getJSONArray("blocks").toString().contains("\"kind\":\"error\""))
                 scroll.post(()->scroll.scrollTo(0,offset));
         } catch(Exception e){throw new IllegalStateException(e);}
     }
@@ -300,6 +366,14 @@ public final class MainActivity extends Activity {
         TextView logo=pill("➤",GREEN,LIME,0,34,21);logo.setBackground(bg(LIME,24,0));logo.setRotation(-42);
         head.addView(logo,dp(34),dp(34));
         TextView brand=txt("hafi",29,INK,true);brand.setTypeface(Typeface.create("sans-serif-black",0));weight(head,brand,8);
+        if(view.getBoolean("signed")&&!view.optString("route").equals("chat")&&!view.optString("route").equals("chats")){
+            LinearLayout chats=row(false);pad(chats,7,3);chats.setBackground(bg(WHITE,24,0));
+            ImageView icon=new ImageView(this);icon.setImageResource(android.R.drawable.sym_action_chat);icon.setColorFilter(GREEN);
+            chats.addView(icon,dp(25),dp(25));
+            int n=view.optInt("unread");
+            if(n>0)chats.addView(pill(String.valueOf(n),WHITE,0xffb23724,0,21,12),dp(25),dp(23));
+            bind(chats,"chats",0);chats.setContentDescription("Chats, "+n+" unread");head.addView(chats);
+        }
         TextView demo=txt(en?"DEMO":"DÉMO",11,MUTED,true);pad(demo,12,0);head.addView(demo);
         if(!view.getString("back").equals("exit") && (!view.getBoolean("signed") || !java.util.Arrays.asList("shop","more","core").contains(view.optString("route")))){
             TextView back=pill("‹ Back",GREEN,WHITE,0,38,15);bind(back,"back",0);head.addView(back);
@@ -343,6 +417,41 @@ public final class MainActivity extends Activity {
         String k=b.getString("kind"),title=b.getString("title"),detail=b.getString("detail"),a=b.getString("action");
         int index=b.getInt("index");JSONArray opts=b.getJSONArray("items");
         switch(k){
+            case "audioFiles":break;
+            case "bubble":{
+                LinearLayout block=row(true);block.setBackground(bg(index==1?MINT:WHITE,18,0));pad(block,14,11);
+                add(block,txt(title,12,MUTED,true),0);
+                if(!detail.isEmpty())add(block,txt(detail,16,INK,false),6);
+                LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(MATCH,WRAP);
+                params.topMargin=dp(12);if(index==1)params.leftMargin=dp(45);else params.rightMargin=dp(45);
+                body.addView(block,params);break;
+            }
+            case "chatTools":{
+                LinearLayout line=row(false);
+                String[] actions={"image","locate","note"},names={"Photo","Location","Voice note"};
+                for(int i=0;i<3;i++){
+                    TextView button=pill(names[i],GREEN,MINT,0,44,14);bind(button,actions[i],0);weight(line,button,i==0?0:5);
+                }
+                add(body,line,9);break;
+            }
+            case "thread":{
+                LinearLayout thread=row(false),text=row(true);pad(thread,13,14);thread.setBackground(bg(WHITE,17,0));
+                String avatar=opts.optString(0);
+                BitmapFactory.Options settings=new BitmapFactory.Options();settings.inSampleSize=4;
+                Bitmap photo=avatar.isEmpty()?null:BitmapFactory.decodeFile(getFileStreamPath(avatar).getPath(),settings);
+                if(photo==null){
+                    TextView letter=pill(title.isEmpty()?"?":title.substring(0,1),GREEN,MINT,0,44,20);
+                    letter.setBackground(bg(MINT,24,0));thread.addView(letter,dp(44),dp(44));
+                }else{
+                    ImageView icon=new ImageView(this);icon.setImageBitmap(photo);icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    icon.setBackground(bg(MINT,24,0));icon.setClipToOutline(true);thread.addView(icon,dp(44),dp(44));
+                }
+                TextView name=txt(title,16,INK,true);name.setMaxLines(1);TextView preview=txt(detail,14,MUTED,false);preview.setMaxLines(1);
+                add(text,name,0);add(text,preview,5);weight(thread,text,10);
+                LinearLayout when=row(true);add(when,txt(opts.optString(1),11,MUTED,false),0);
+                if(!opts.optString(2).equals("0"))add(when,pill(opts.optString(2),WHITE,GREEN,0,22,12),5);
+                thread.addView(when);bind(thread,a,index);add(body,thread,10);break;
+            }
             case "tools":{
                 LinearLayout line=row(false);
                 if(!a.equals("listing")){
@@ -385,7 +494,7 @@ public final class MainActivity extends Activity {
                 box.setContentDescription(title);
                 if(a.equals("secret"))box.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
                 if(a.equals("login")&&view.optString("route").equals("signup"))box.setInputType(InputType.TYPE_CLASS_PHONE);
-                if(a.equals("price")||a.equals("otp"))box.setInputType(InputType.TYPE_CLASS_NUMBER);
+                if(a.equals("price")||a.equals("offer")||a.equals("otp"))box.setInputType(InputType.TYPE_CLASS_NUMBER);
                 if(a.equals("rate"))box.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
                 box.setFilters(new InputFilter[]{new InputFilter.LengthFilter(a.equals("description")||a.equals("askText")?600:150)});
                 fields.put(a,box);add(body,box,6);break;

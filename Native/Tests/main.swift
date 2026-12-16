@@ -105,8 +105,9 @@ ask.low="5000";ask.high="50"
 precondition(ask.problem != nil)
 ask.high="60000";data.submit(ask)
 precondition(data.desk.selected?.quotes.count==2 && data.desk.selected?.status=="Has responses")
-data.desk.chat(0,"test")
-precondition(data.desk.selected?.quotes[0].chat==["test"])
+let roomID=ChatService.open(&data,0)!
+precondition(ChatService.send(&data,roomID,text:"test"))
+precondition(data.desk.selected?.quotes[0].messages?.first?.body=="test")
 data.desk.perform("pick",value:0)
 precondition(data.desk.selected?.status=="Closed")
 precondition(data.register("25798765432","another",["Demo","","Two"]))
@@ -195,3 +196,31 @@ precondition(!ChatService.send(&local,thread,text:"blocked"))
 local.current=5
 precondition(ChatService.room(local,thread)==nil && !ChatService.send(&local,thread,text:"third party"))
 print("Nearby filters, seller reply, chat privacy, negotiation, badge and address gating passed.")
+
+var direct=Market()
+let customer=direct.current
+precondition(direct.register("25755550201","fixture",["Test","","Shop"]))
+let merchant=direct.current
+direct.save(Listing(name:"Electrician visit",summary:"Outlet repair",details:"Wiring diagnostics",price:12000))
+direct.current=customer
+direct.askAgain(merchant)
+direct.desk.draft.address="Kinama · Private house 22"
+direct.submit(direct.desk.draft)
+precondition(direct.desk.selected?.quotes.isEmpty==true)
+direct.current=4
+precondition(!ChatService.nearby(direct).contains{$0.buyer==customer && $0.title=="Electrician visit"})
+direct.current=merchant
+let opportunity=ChatService.nearby(direct).first{$0.buyer==customer && $0.title=="Electrician visit"}!
+precondition(opportunity.area=="Kinama")
+let response=ChatService.respond(&direct,opportunity,price:12000,slot:ChatService.slots(direct.shop)[0],text:"Available today")!
+direct.current=customer
+precondition(ChatService.accept(&direct,response))
+direct.recordPickup(direct.desk.selected!)
+direct.desk.perform("collect")
+precondition(direct.rate(direct.purchases[0].id,shop:5,service:5))
+direct.current=merchant
+precondition(direct.stars(merchant).count==1 && direct.stars(merchant,item:direct.shop.listings[0].id).count==1)
+precondition(direct.shop.isNew(Days.today) && !direct.shop.isNew(Days.today+RankingConfig.newShopDays))
+let roundTrip=try JSONDecoder().decode(Market.self,from:JSONEncoder().encode(direct))
+precondition(roundTrip==direct)
+print("Directed Ask privacy, completed purchase reviews, age boost and persisted chat round trip passed.")

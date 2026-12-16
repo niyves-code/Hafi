@@ -226,7 +226,12 @@ extension Market {
         if draft.target != nil && offers.isEmpty {desk.warning="Provider unavailable. Review your matches.";return}
         let name=draft.query.trimmingCharacters(in:.whitespacesAndNewlines)
         let address=draft.address.trimmingCharacters(in:.whitespacesAndNewlines)
-        let request=Request(part:name,amount:draft.count,area:address.isEmpty ? desk.zones[desk.area]:address,due:draft.urgency,quotes:offers.map{$0.quote},key:UUID().uuidString,posted:Date().timeIntervalSince1970,direct:draft.target,category:draft.category,date:Days.today,photos:draft.photos,budget:draft.budget)
+        // Only fictional shops auto-respond. Account holders quote from Nearby Asks.
+        let instant=offers.filter { match in
+            guard let seller=match.quote.seller else{return false}
+            return members[seller].identity.isEmpty
+        }
+        let request=Request(part:name,amount:draft.count,area:address.isEmpty ? desk.zones[desk.area]:address,due:draft.urgency,quotes:instant.map{$0.quote},key:UUID().uuidString,posted:Date().timeIntervalSince1970,direct:draft.target,category:draft.category,date:Days.today,photos:draft.photos,budget:draft.budget)
         desk.orders.insert(request,at:0)
         desk.savedDraft=nil
         desk.perform("open",value:0)
@@ -240,14 +245,5 @@ extension Market {
         let range=priorStart...end
         let prior=Summary(range:range,entries:records.filter{range.contains($0.date) && $0.cancelled != true && (sales ? $0.seller:$0.buyer)==current})
         return AIService.summary(currentReport,previous:prior,sales:sales)
-    }
-}
-extension Desk {
-    mutating func chat(_ index:Int,_ text:String) {
-        let message=text.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !message.isEmpty,let r=selected,r.quotes.indices.contains(index) else{return}
-        var messages=r.quotes[index].chat ?? []
-        messages.append(message)
-        orders[current].quotes[index].chat=messages
     }
 }

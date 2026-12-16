@@ -6,6 +6,9 @@ private struct Screen: Codable {
     var draft=[String:String]()
     var phone="",token="",error=""
     var listing=Listing()
+    var thread="",chatOrigin="core",chatQuery="",jobID="",slot=0
+    var filters=NearbyFilters()
+    var requestTabs:Block {Block("choice","","","requestTabs",["My Asks","Nearby Asks"],page=="nearby" ? 1:0)}
     var selected=0
     var shopQuery="", reviewOrigin="shop", reviewedShop=0
     var rating=0,serviceRating=0, reviewPhoto:Attachment?
@@ -13,13 +16,15 @@ private struct Screen: Codable {
     var signed:Bool { !["signin","signup","otp","names"].contains(page) }
     var core:Desk {get{market.desk} set{market.desk=newValue}}
     var tab:Int {
-        if page=="chat"{return 1}
+        if ["chat","chats","nearby","response"].contains(page){return 1}
+        if page=="favorites"{return 3}
         if page=="core" {return core.tab}
         if ["profile","historyBills","reports","invoice"].contains(page) {return origin=="more" ? 3:2}
         return ["more","alerts","settings"].contains(page) ? 3:2
     }
     var back:String {
         switch page {
+        case "response":return "nearby"
         case "chat":return "conversationBack"
         case "reviews":return "reviewsBack"
         case "rating":return "ratingBack"
@@ -150,12 +155,58 @@ private struct Screen: Codable {
             listing=k=="add" ? Listing():market.shop.listings[index]
             draft=["name":listing.name,"summary":listing.summary,"description":listing.details,"price":String(listing.price),"rate":listing.percent]
             page="editor"
-        case "chat":page="chat";selected=index;draft=[:]
-        case "conversationBack":page="core";draft=[:]
-        case "sendChat":core.chat(selected,text("message"));draft=[:]
+        case "chat":
+            if let id=ChatService.open(&market,index){thread=id;chatOrigin="core";page="chat";draft=[:]}
+        case "chats":page=k;draft=[:];chatQuery=""
+        case "findChat":chatQuery=text("chatQuery")
+        case "openRoom":
+            let rooms=ChatService.roomList(market,query:chatQuery)
+            guard rooms.indices.contains(index) else{return}
+            thread=rooms[index].id;chatOrigin="chats";page="chat";draft=[:];ChatService.markRead(&market,thread)
+        case "conversationBack":page=chatOrigin;draft=[:]
+        case "sendChat":
+            if ChatService.send(&market,thread,text:text("message")){draft=[:]}
+        case "voiceNote":
+            if let file=inputs["result"],!file.contains("/") {_=ChatService.send(&market,thread,audio:file)}
+        case "located":
+            if page=="chat" && !ChatService.send(&market,thread,location:inputs["result"] ?? ""){error="Accept an offer before sharing your location."}
+        case "newPrice":
+            if ChatService.send(&market,thread,offer:Int(text("offer")) ?? 0){draft=[:]}
+            else{error="Enter a price and check your working days."}
+        case "acceptOffer":ChatService.accept(&market,thread)
+        case "blockUser":ChatService.toggleBlock(&market,thread)
+        case "reportUser":ChatService.report(&market,thread)
+        case "pick":
+            guard let request=core.selected,request.quotes.indices.contains(index) else{return}
+            let q=request.quotes[index]
+            if let id=q.thread{ChatService.accept(&market,id)}
+            else if let seller=q.seller,ChatService.blocked(market,seller){return}
+            else {core.perform("pick",value:index)}
+        case "requestTabs","nearby":
+            core.perform("history")
+            page=k=="nearby" || index==1 ? "nearby":"core";draft=[:]
+        case "filterCategory":filters.category=index
+        case "filterDistance":filters.distance=index
+        case "filterUrgency":filters.urgency=index
+        case "respond":
+            let jobs=ChatService.nearby(market,filter:filters)
+            guard jobs.indices.contains(index) else{return}
+            let job=jobs[index]
+            if let id=job.room {thread=id;chatOrigin="nearby";page="chat";ChatService.markRead(&market,id)}
+            else{jobID=job.id;slot=0;page="response";draft=[:]}
+        case "slot":slot=index
+        case "respondNow":
+            let slots=ChatService.slots(market.shop)
+            guard let job=ChatService.nearby(market,filter:filters).first(where:{$0.id==jobID}),slots.indices.contains(slot),
+                  let id=ChatService.respond(&market,job,price:Int(text("offer")) ?? 0,slot:slots[slot],text:text("message")) else{
+                error="Choose a working day and enter a price and message.";return
+            }
+            thread=id;chatOrigin="nearby";page="chat";draft=[:]
         case "attached":
-            if page=="rating"{reviewPhoto=attachment(inputs)}else{listing.photo=attachment(inputs)}
-        case "removePhoto":if page=="rating"{reviewPhoto=nil}else{listing.photo=nil}
+            if page=="chat"{if let p=attachment(inputs){_=ChatService.send(&market,thread,photo:p)}}
+            else if page=="profile"{market.shop.avatar=attachment(inputs)}
+            else if page=="rating"{reviewPhoto=attachment(inputs)}else{listing.photo=attachment(inputs)}
+        case "removePhoto":if page=="profile"{market.shop.avatar=nil}else if page=="rating"{reviewPhoto=nil}else{listing.photo=nil}
         case "shopSearch":shopQuery=text("query")
         case "favorites":page=k
         case "heart","bookmark":market.toggleSave(index,favorite:k=="heart")
@@ -209,6 +260,9 @@ private struct Screen: Codable {
     }
     var blocks:[Block] {
         if page=="core" && core.page=="ask"{return askBlocks}
+        if page=="core" && core.page=="history" {
+            return [Block("hero","Requests","Your Asks and nearby opportunities"),requestTabs]+Array(core.blocks.dropFirst())
+        }
         if page=="core" && core.page != "quote" {return core.blocks}
         var b=[Block]()
         func hero(_ name:String,_ sub:String){b.append(Block("hero",name,sub))}
@@ -231,13 +285,62 @@ private struct Screen: Codable {
         }
         func price(_ n:Int)->String {core.money(n)}
         switch page {
+        case "nearby":
+            hero("Requests","Open Asks near "+market.shop.area)
+            b.append(requestTabs)
+            let cats=NearbyFilters.categories,distances=filters.distanceLabels,times=["Any time"]+Array(core.times.prefix(3))
+            b.append(Block("period","Category",cats[filters.category],"filterCategory",cats,filters.category))
+            b.append(Block("period","Distance",distances[filters.distance],"filterDistance",distances,filters.distance))
+            b.append(Block("period","Urgency",times[filters.urgency],"filterUrgency",times,filters.urgency))
+            let jobs=ChatService.nearby(market,filter:filters)
+            if jobs.isEmpty{note("No nearby Asks match these filters.")}
+            for (i,job) in jobs.enumerated(){
+                card(job.title,job.description+"\n"+core.times[job.due]+" · "+ChatService.age(job.posted))
+                if !job.photos.isEmpty{b.append(Block("photos","","","",job.photos.map{$0.file}))}
+                button(job.room==nil ? "Respond":"Open chat","respond",i)
+            }
+        case "response":
+            if let job=ChatService.nearby(market,filter:filters).first(where:{$0.id==jobID}){
+                hero(job.title,job.description)
+                let days=ChatService.slots(market.shop)
+                if days.indices.contains(slot) {
+                    field("Price · BIF","offer")
+                    b.append(Block("period","Available",days[slot],"slot",days,slot))
+                    field("Short message","message");button("Send response","respondNow")
+                } else{note("Set working days in your profile to respond.")}
+            }
+        case "chats":
+            hero("Chats","Conversations linked to your Asks and orders")
+            b.append(Block("field","Search by name",chatQuery,"chatQuery"))
+            button("Search","findChat",link:true)
+            let rooms=ChatService.roomList(market,query:chatQuery)
+            if rooms.isEmpty {note("No chats found.")}
+            for (i,r) in rooms.enumerated(){
+                let last=r.messages.last
+                b.append(Block("thread",r.name,r.blocked ? "Blocked":last?.preview ?? r.title,"openRoom",[r.avatar?.file ?? "",last?.stamp ?? "",String(r.blocked ? 0:r.unread)],i))
+            }
         case "chat":
-            if let r=core.selected,r.quotes.indices.contains(selected) {
-                let q=r.quotes[selected]
-                hero(q.shop,"Demo chat · On this device")
-                card(price(q.total),q.info)
-                for message in q.chat ?? [] {card("You",message)}
-                field("Message","message");button("Send","sendChat")
+            if let room=ChatService.room(market,thread){
+                hero(room.name,room.subtitle)
+                card(price(room.quote.total),room.quote.info)
+                if room.pending && !room.blocked {
+                    if room.buying {button("Accept offer","acceptOffer")}
+                    else {field("New price · BIF","offer");button("Send offer","newPrice",link:true)}
+                }
+                for (i,message) in room.messages.enumerated(){
+                    let sender=message.sender==market.current ? "You":room.name
+                    b.append(Block("bubble",sender+" · "+message.stamp,message.body,"",[],message.sender==market.current ? 1:0))
+                    if let p=message.photo{b.append(Block("photos","","","",[p.file]))}
+                    if message.audio != nil {button("Play voice note","playVoice",i,link:true)}
+                }
+                if !room.blocked {
+                    field("Message","message")
+                    b.append(Block("chatTools","","","",room.messages.map{$0.audio ?? ""}))
+                    button("Send","sendChat")
+                } else {note("Messaging blocked");b.append(Block("audioFiles","","","",room.messages.map{$0.audio ?? ""}))}
+                button(market.me.blocked?.contains(room.peer)==true ? "Unblock":"Block user","blockUser",link:true)
+                if market.me.reported?.contains(room.peer)==true {note("Reported · Local demo")}
+                else {button("Report user","reportUser",link:true)}
             }
         case "core": b=core.blocks;calendar(market.shop)
         case "signin","signup":
@@ -253,6 +356,8 @@ private struct Screen: Codable {
         case "names":hero("Your name","Your buyer and provider profile");person();button("Continue","register")
         case "more":
             hero(core.tabs[3],market.me.fullName)
+            row("Favorites","Saved and bookmarked shops","favorites")
+            row("Chats","Messages and price offers","chats")
             row("Profile",market.shop.name+" · Working calendar","profile")
             row("Notifications",market.me.notifications ? "Activity enabled":"Off","alerts")
             row("Settings","Language and pickup area","settings")
@@ -274,6 +379,8 @@ private struct Screen: Codable {
             toggle("In-app notifications","notifications",market.me.notifications)
         case "profile":
             hero("Profile",market.me.identity)
+            if let avatar=market.shop.avatar {b.append(Block("photos","","","removePhoto",[avatar.file]))}
+            else {b.append(Block("tools","","","listing"))}
             field("Shop or provider name","name");choice("Shop area","shopArea",core.zones,core.zones.firstIndex(of:market.shop.area) ?? 0)
             calendar(market.shop)
             note("Tap a weekday to change your regular schedule.")
@@ -302,7 +409,7 @@ private struct Screen: Codable {
                 row("Shop reviews",market.reputation(market.current),"reviews",market.current)
                 row("Profile & calendar","Set working days","profile")
                 row("Sales & taxes","Reports","reports")
-                for (i,r) in core.orders.enumerated() where r.acceptsQuote {row("Quote · "+r.label,r.area,"reply",i)}
+                row("Nearby Asks","Respond to other buyers","nearby")
                 calendar(market.shop)
             }
         case "editor":
@@ -392,6 +499,7 @@ private struct Screen: Codable {
     }
 }
 private struct Display: Encodable {
+    let unread:Int
     let state:Desk
     let tabs:[String]
     let tab:Int
@@ -420,7 +528,7 @@ public func hafi(_ state: UnsafePointer<CChar>, _ action: UnsafePointer<CChar>, 
         ui.perform(key,Int(number),input)
     }
     guard let session=try? enc.encode(ui),let store=try? enc.encode(ui.market) else{return nil}
-    let model=Display(state:ui.core,tabs:ui.core.tabs,tab:ui.tab,blocks:ui.blocks,message:ui.core.message,signed:ui.signed,back:ui.back,route:ui.page,invoice:ui.page=="invoice" ? ui.invoice?.invoiceLines ?? []:[],session:String(decoding:session,as:UTF8.self),storage:String(decoding:store,as:UTF8.self))
+    let model=Display(unread:ui.signed ? ChatService.unread(ui.market):0,state:ui.core,tabs:ui.core.tabs,tab:ui.tab,blocks:ui.blocks,message:ui.core.message,signed:ui.signed,back:ui.back,route:ui.page,invoice:ui.page=="invoice" ? ui.invoice?.invoiceLines ?? []:[],session:String(decoding:session,as:UTF8.self),storage:String(decoding:store,as:UTF8.self))
     guard let bytes=try? enc.encode(model) else{return nil}
     return strdup(String(decoding:bytes,as:UTF8.self))
 }
