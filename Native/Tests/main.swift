@@ -394,3 +394,81 @@ OrderService.reconcile(&delivery,now:start+OrderConfig.acceptance)
 precondition(delivery.trades[0].payment.state == .refunded)
 precondition(OrderService.slots(delivery,2,now:start).contains(visit.slot!))
 print("Checked grouped checkout, payment-to-completion reports, refund credit, slot conflicts and exact timeout.")
+
+// Whole calendar periods and end-exclusive reservations
+let monthlyRate=ServiceRate(unit:.month,price:10000,tax:TaxConfig.defaultVAT,automatic:true)
+let jan31=Days.day(2028,1,31)*24+10
+let leapDay=Days.day(2028,2,29)*24+10
+precondition(monthlyRate.end(jan31,1)==leapDay)
+precondition(monthlyRate.line("Rental",start:jan31,count:1)?.total==342200)
+precondition(monthlyRate.end(jan31,2)==Days.day(2028,3,31)*24+10)
+let annual=ServiceRate(unit:.year,price:1900000,tax:TaxConfig.defaultVAT)
+precondition(annual.end(leapDay,1)==Days.day(2029,2,28)*24+10)
+let custom=ServiceRate(unit:.day,days:17,price:10000,tax:1800,automatic:true,minimum:2)
+precondition(custom.line("Rental",start:jan31,count:1)==nil)
+precondition(custom.line("Rental",start:jan31,count:2)?.total==401200)
+let block=jan31..<(jan31+24)
+let weekShop=Provider(name:"Test",area:"Kinama",days:Array(0...6))
+precondition(!BookingCalendar.free((jan31-2)..<(jan31+26),provider:weekShop,busy:[block]))
+precondition(BookingCalendar.free((jan31+24)..<(jan31+28),provider:weekShop,busy:[block]))
+precondition(!BookingCalendar.free(jan31..<(jan31+168),provider:Provider(name:"Weekdays",area:"Kinama"),busy:[]))
+
+var rentalMarket=Market()
+rentalMarket.installOrderSamples()
+let rentals=rentalMarket.search("equipment rental")
+let (toolShop,tools)=rentals.first!
+let car=rentalMarket.search("Car rental").first{$0.1.name=="Car rental"}!
+precondition(car.1.priceLabel()=="From 59 000 FBu / day")
+precondition(rentalMarket.search("equipment",filter:RateFilter(type:2,low:"88000",high:"89000")).count==1)
+precondition(rentalMarket.search("equipment",filter:RateFilter(type:3,low:"88000",high:"89000")).isEmpty)
+precondition(rentalMarket.search("cleaner",filter:RateFilter(type:5)).count==1)
+var testListing=tools
+testListing.rates?[0].enabled=false
+precondition(testListing.cheapest()?.days==3)
+var edited=RateDraft(testListing.activeRates[0])
+edited.days="1"
+precondition(edited.problem(testListing) != nil)
+edited.days="0"
+precondition(edited.value==nil)
+edited.days="27";edited.minimum="3";edited.percent="12.50"
+precondition(edited.value?.tax==1250 && edited.value?.minimum==3)
+var timedFlow=OrderFlow()
+timedFlow.product(&rentalMarket,toolShop,tools)
+timedFlow.update(&rentalMarket,"o.option",1)
+let threeDays=timedFlow.checkout!
+let rentalStart=threeDays.slot!
+precondition(threeDays.endSlot==rentalStart+72 && threeDays.tax==13500 && threeDays.total==88500)
+let frozen=try JSONDecoder().decode(Trade.self,from:JSONEncoder().encode(threeDays))
+precondition(frozen==threeDays)
+let initialSpend=rentalMarket.report(4).total
+timedFlow.fields["destination"]="Bujumbura"
+for a in ["o.pay","o.approvePayment","o.result"] {timedFlow.update(&rentalMarket,a)}
+precondition(timedFlow.page=="success")
+let rented=rentalMarket.trades[0]
+let line=InvoiceService.get(rentalMarket,rented.bill!)!.lines[0]
+precondition(line.quantity==3 && line.unit=="day" && line.price==25000 && line.total==88500)
+precondition(!BookingCalendar.slots(rentalMarket,threeDays).contains(rentalStart+24))
+precondition(BookingCalendar.slots(rentalMarket,threeDays).contains(rentalStart+72))
+var conflict=threeDays
+conflict.id=UUID().uuidString;conflict.slot=rentalStart+24;conflict.address="Kinama"
+precondition(OrderService.submit(&rentalMarket,conflict,approved:true) != nil)
+var cancellation=rentalMarket
+precondition(OrderService.act(&cancellation,rented.id,"cancel"))
+precondition(BookingCalendar.slots(cancellation,threeDays).contains(rentalStart))
+rentalMarket.current=toolShop
+for action in ["accept","advance","advance","advance"]{precondition(OrderService.act(&rentalMarket,rented.id,action))}
+rentalMarket.current=0
+precondition(OrderService.act(&rentalMarket,rented.id,"confirm"))
+precondition(rentalMarket.report(4).total==initialSpend+88500)
+precondition(rentalMarket.insight(4,sales:false).contains("3 days"))
+precondition(RateUnit.requested("Electrician this week")==nil)
+precondition(RateUnit.requested("Car rental for 3 days this week") == .day)
+precondition(RateUnit.requested("Nettoyage pour une année") == .year)
+var rentalAsk=AskDraft(text:"Car rental for 3 days")
+AIService.suggest(&rentalAsk)
+let offer=rentalMarket.matches(rentalAsk).first!.quote
+precondition(offer.duration?.unit == .day && offer.periods==3 && offer.total==177000)
+rentalMarket.submit(rentalAsk)
+precondition(InvoiceService.accepted(&rentalMarket,order:0,quote:0))
+precondition(rentalMarket.trades[0].units==3 && rentalMarket.trades[0].total==offer.total)
+print("Duration pricing passed for minimums, filters, calendar boundaries, collisions, VAT, invoice, reports and Ask.")

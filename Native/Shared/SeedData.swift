@@ -201,6 +201,7 @@ extension Market {
 extension Market {
     // App preview fixtures use the same transitions as a real checkout.
     mutating func installOrderSamples(now:Double=OrderService.now) {
+        defer{installDurationSamples()}
         guard seedVersion==5, members.first?.identity==Self.email else{return}
         let ids=[0]+members.indices.filter{members[$0].identity.isEmpty}
         guard ids.count>=13 else{return}
@@ -262,5 +263,46 @@ extension Market {
         seed(&self,2,0,true,.lumi,.visit,[])
         seed(&self,4,11,false,.eco,.rider,prep,rider:0)
         seed(&self,3,10,false,.card,.rider,prep+["job","pickup"],rider:0)
+    }
+}
+
+extension Market {
+    mutating func installDurationSamples(){
+        guard seedVersion==6 else{return}
+        let ids=[0]+members.indices.filter{members[$0].identity.isEmpty}
+        guard ids.count>=13 else{return}
+        let vat=TaxConfig.defaultVAT
+        func electrician(_ rate:Int)->[ServiceRate] {
+            [ServiceRate(unit:.hour,price:rate,tax:vat,minimum:2,note:"Parts billed separately"),
+             ServiceRate(unit:.day,price:rate*6,tax:vat,note:"One full day on site"),
+             ServiceRate(unit:.week,price:rate*30,tax:vat,enabled:false)]
+        }
+        if let i=members[0].profile.listings.firstIndex(where:{$0.name=="Socket installation" && $0.rates==nil}){
+            members[0].profile.listings[i].rates=electrician(10000)
+        }
+        for index in [2,4] {
+            let id=ids[index]
+            if let i=members[id].profile.listings.firstIndex(where:{$0.name.contains("Electrician") && $0.rates==nil}) {
+                members[id].profile.listings[i].rates=electrician(index==2 ? 12000:10000)
+            }
+        }
+        func add(_ shop:String,_ owner:String,_ area:String,_ name:String,_ description:String,_ rates:[ServiceRate]){
+            let item=Listing(name:name,summary:description,details:description, rates:rates,price:rates[0].price,rate:rates[0].tax)
+            var p=Provider(name:shop,area:area,days:Array(0...6),listings:[item],stars:4.7,km:2.4)
+            p.billing=BillingProfile(phone:"+257 00 00 00 "+String(members.count),address:area+", Bujumbura",tin:"DEMO-R"+String(members.count),vat:true)
+            members.append(Member(identity:"",verifier:"",first:owner,middle:"",last:"",profile:p))
+        }
+        add("Auto Mugisha","Léon Mugisha","Rohero","Car rental","Compact car with pickup in Rohero.",[
+            ServiceRate(unit:.day,price:50000,tax:vat,note:"Fuel not included"),
+            ServiceRate(unit:.week,price:300000,tax:vat,note:"Fuel not included"),
+            ServiceRate(unit:.month,price:35000,tax:vat,automatic:true,note:"Fuel not included")])
+        add("Bâtir Kinama","Agnès Ndayizeye","Kinama","Equipment rental","Rent a concrete mixer for a building site.",[
+            ServiceRate(unit:.day,price:30000,tax:vat),
+            ServiceRate(unit:.day,days:3,price:25000,tax:vat,automatic:true,note:"Includes pickup"),
+            ServiceRate(unit:.week,price:145000,tax:vat)])
+        add("Isuku Services","Aline Iradukunda","Ngagara","Cleaner","Regular cleaning for a home or office.",[
+            ServiceRate(unit:.month,price:180000,tax:vat,note:"Supplies included"),
+            ServiceRate(unit:.year,price:1920000,tax:vat)])
+        seedVersion=7
     }
 }
