@@ -27,19 +27,21 @@ private struct SharePDF:UIViewControllerRepresentable {
     func updateUIViewController(_ vc:UIActivityViewController,context:Context){}
 }
 struct BillingSettings:View {
-    @Binding var market:Market
+    @Binding var details:ShopDetails
     var body:some View {
         Section {
-            TextField("Phone for documents",text:$market.shop.billing.phone).keyboardType(.phonePad)
-            TextField("Business address",text:$market.shop.billing.address,axis:.vertical)
-            TextField("Tax identification number (TIN)",text:$market.shop.billing.tin).autocorrectionDisabled()
-            Toggle("VAT registered",isOn:$market.shop.billing.vat)
-            Picker("Document language",selection:$market.shop.billing.french){
+            Toggle("Registered business",isOn:$details.business)
+            TextField("Registration number (optional)",text:Binding(get:{details["registration"]},set:{details.edit("registration",$0)}))
+            TextField("Default listing tax (%)",text:Binding(get:{details["rate"]},set:{details.edit("rate",$0)})).keyboardType(.decimalPad)
+            Toggle("Withholding tax applicable",isOn:$details.withholding)
+            TextField("Tax identification number (TIN)",text:$details.billing.tin).autocorrectionDisabled()
+            Toggle("VAT registered",isOn:$details.billing.vat)
+            Picker("Document language",selection:$details.billing.french){
                 Text("English").tag(false);Text("Français").tag(true)
             }
-            TextField("Notes and terms",text:$market.shop.billing.terms,axis:.vertical).lineLimit(2...5)
-        } header:{Text("Billing details")} footer:{
-            Text(market.shop.billing.qualified ? "Tax invoices enabled. Issued documents keep their original details.":"Receipts are the default. Enter a TIN and enable VAT registration to issue tax invoices. Your TIN is optional when buying.")
+            TextField("Notes and terms",text:$details.billing.terms,axis:.vertical).lineLimit(2...5)
+        } header:{Text(ShopDetails.sections[3])} footer:{
+            Text(details.billing.qualified ? "Tax invoices enabled. Issued documents keep their original details.":"Receipts are the default. Enter a TIN and enable VAT registration to issue tax invoices. Your TIN is optional when buying.")
         }
     }
 }

@@ -79,13 +79,34 @@ struct RatingForm:View {
 struct ShopReviews:View {
     @Binding var market:Market
     let seller:Int
+    var key=WalletService.primary
+    @State private var chatID:String?
+    @State private var chatting=false
+    @Environment(\.dismiss) private var dismiss
     @State private var replies=[String:String]()
     var body:some View {
         let stats=market.stars(seller)
-        let p=market.members[seller].profile
+        let p=ShopService.provider(market,seller,key)
+        let d=ShopService.get(market,seller,key)
         List {
             Section {
+                ProfileHeader(banner:d.banner,photo:d.logo,initials:String(p.name.prefix(1)))
                 Text(p.name).font(.title2.bold())
+                Text(d["category"]+" · "+d["area"]).foregroundStyle(.secondary)
+                if seller != market.current && ShopService.open(market,seller,key){
+                    Button("Ask this shop",systemImage:"bubble.left.and.text.bubble.right"){market.askAgain(seller,shopKey:key);dismiss()}
+                    Button("Chat",systemImage:"message"){chatID=ShopService.chat(&market,seller,key);chatting=chatID != nil}
+                        .disabled(ChatService.blocked(market,seller))
+                }
+                DisclosureGroup("About this shop"){
+                    let lines=ShopService.summary(market,seller,key)
+                    ForEach(lines.indices,id:\.self){Text(lines[$0])}
+                }
+                DisclosureGroup("Listings"){
+                    let listings=p.listings.filter{$0.enabled && ($0.walletShop ?? WalletService.primary)==key}
+                    if listings.isEmpty {Text("No listings yet")}
+                    ForEach(listings){item in NavigationLink(item.name){ListingDetail(market:$market,item:item,seller:seller)}}
+                }
                 Text(market.reputation(seller)).foregroundStyle(Color.hafi).font(.headline)
                 ForEach((1...5).reversed(),id:\.self){i in
                     HStack {
@@ -102,10 +123,15 @@ struct ShopReviews:View {
                 reviewSection(r)
             }
         }.marketList($market).navigationTitle("Shop reviews").navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented:$chatting){ChatsView(market:$market,selected:chatID)}
     }
     @ViewBuilder private func reviewSection(_ r:Record)->some View {
                 if let review=r.review {
                     Section("Verified purchase · "+Days.text(review.written)) {
+                        if market.members.indices.contains(r.buyer){
+                            let buyer=market.members[r.buyer]
+                            HStack{Portrait(photo:buyer.profile.avatar,initials:buyer.initials);Text(buyer.fullName)}
+                        }
                         VStack(alignment:.leading,spacing:8){
                             Text("Shop \(review.shop) ★  ·  Service \(review.service) ★").bold()
                             if !review.text.isEmpty {Text(review.text)}

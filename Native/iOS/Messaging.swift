@@ -156,9 +156,9 @@ struct RoomView:View {
             }
             Text(room.quote.info).font(.caption).foregroundStyle(.secondary)
             HStack{
-                Text(market.desk.money(room.quote.total)).font(.headline).foregroundStyle(Color.hafi)
+                Text(room.quote.total==0 ? "Awaiting offer":market.desk.money(room.quote.total)).font(.headline).foregroundStyle(Color.hafi)
                 Spacer()
-                if room.buying && room.pending && !room.blocked {
+                if room.buying && room.pending && room.quote.total>0 && !room.blocked {
                     Button("Accept offer"){
                         if ChatService.accept(&market,id),let order=market.trades.first(where:{$0.thread==id}){orderRoute=OrderRoute(market,order)}
                     }.buttonStyle(.borderedProminent)
@@ -246,7 +246,7 @@ struct NearbySection:View {
                         Spacer()
                         Text(ChatService.age(card.posted)).font(.caption).foregroundStyle(.secondary)
                     }
-                    Text(card.title).font(.headline)
+                    HStack{Portrait(photo:market.members[card.buyer].profile.avatar,initials:market.members[card.buyer].initials);Text(card.title).font(.headline)}
                     Text(card.description).font(.subheadline).foregroundStyle(.secondary)
                     if !card.photos.isEmpty {ScrollView(.horizontal){HStack{ForEach(card.photos,id:\.file){Thumbnail(p:$0)}}}}
                 }

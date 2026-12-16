@@ -117,7 +117,7 @@ enum ChatService {
         return true
     }
     @discardableResult static func accept(_ m:inout Market,_ id:String)->Bool {
-        guard let r=room(m,id),r.buying,r.pending,!r.blocked else{return false}
+        guard let r=room(m,id),r.buying,r.pending,r.quote.total>0,!r.blocked else{return false}
         guard InvoiceService.accepted(&m,order:r.order,quote:r.index) else{return false}
         return send(&m,id,text:"Accepted · "+m.desk.money(r.quote.total))
     }

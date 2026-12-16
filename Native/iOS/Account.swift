@@ -16,6 +16,12 @@ struct AccountRoot: View {
                 market=Market(old:try JSONDecoder().decode(Desk.self,from:old))
             }
             market.installOrderSamples()
+            MediaService.remove(AccountService.purge(&market))
+            if Self.testing,ProcessInfo.processInfo.arguments.contains("-HafiCleanTest") {
+                let phone="25700003333"
+                _=market.register(phone,AccountService.derive(ProcessInfo.processInfo.environment["HAFI_TEST_INPUT"] ?? "",phone),["Clean","","Test"])
+            }
+            if !Self.testing,let data=try? JSONEncoder().encode(market){defaults.set(data,forKey:"market.v1")}
             loadFailed=false
         }catch{loadFailed=true}
     }
@@ -23,7 +29,7 @@ struct AccountRoot: View {
     @State private var openedOrder:OrderRoute?
     @State private var missingOrder=false
     private func openAlert(){
-        guard signedIn,!splash,let id=alerts.pending else{return}
+        guard signedIn,market.me.active,!splash,let id=alerts.pending else{return}
         alerts.pending=nil
         if let order=market.notifiedOrder(id){openedOrder=OrderRoute(market,order)}
         else {missingOrder=true}
@@ -32,7 +38,7 @@ struct AccountRoot: View {
     @State private var verifying=false
     @State private var verifiedID:String?
     private func checkLink(){
-        guard signedIn,!splash,let pendingLink else{return}
+        guard signedIn,market.me.active,!splash,let pendingLink else{return}
         verifiedID=InvoiceService.verify(market,pendingLink)?.id
         self.pendingLink=nil;verifying=true
     }
@@ -54,12 +60,17 @@ struct AccountRoot: View {
                     try? await Task.sleep(for:.milliseconds(Self.testing ? 120 : 1750))
                     withAnimation(.easeOut(duration:0.33)){splash=false}
                 }
+            } else if signedIn && market.me.erased==true {
+                Text("Account deleted").onAppear{signedIn=false}
+            } else if signedIn && !market.me.active {
+                GraceView(market:$market,logout:{signedIn=false})
             } else if signedIn {
                 HafiView(market:$market,desk:$market.desk,logout:{signedIn=false})
             } else {
                 AccountPage(market:$market,signedIn:$signedIn)
             }
         }.tint(.hafi)
+        .preferredColorScheme(market.me.account.theme==0 ? nil:market.me.account.theme==1 ? .light:.dark)
         .onOpenURL{url in pendingLink=url.absoluteString;checkLink()}
         .onChange(of:signedIn){_,signed in
             if signed,!Self.testing,let data=try? JSONEncoder().encode(market){UserDefaults.standard.set(data,forKey:"market.v1")}
@@ -83,12 +94,17 @@ struct AccountRoot: View {
         .task(id:splash) {
             guard !splash,!loadFailed else{return}
             while !Task.isCancelled {
+                MediaService.remove(AccountService.purge(&market))
                 OrderService.reconcile(&market)
                 do{try await Task.sleep(for:.seconds(20))}catch{return}
             }
         }
         .onChange(of:market) { previous,value in
             guard !loadFailed,!splash else{return}
+            if previous.me.erased != true && value.me.erased != true && previous.current==value.current &&
+                (previous.me.shops != value.me.shops || previous.shop.avatar != value.shop.avatar || previous.me.account.banner != value.me.account.banner) {
+                MediaService.remove(Array(MediaService.files(previous).subtracting(MediaService.files(value))))
+            }
             if signedIn && previous.current==value.current && value.orderNotices.count>previous.orderNotices.count {
                 let fresh=value.orderNotices.prefix(value.orderNotices.count-previous.orderNotices.count)
                 if value.me.notifications {DeviceAlerts.send(fresh.filter{$0.user==value.current})}
@@ -126,6 +142,7 @@ struct Splash:View {
 struct AccountPage:View {
     @Binding var market:Market
     @Binding var signedIn:Bool
+    @State private var forgot=false
     @State private var signup=false
     @State private var step=0
     @State private var login=""
@@ -139,10 +156,8 @@ struct AccountPage:View {
     @FocusState private var focused:Bool
     private var identity:String { Market.identity(login) }
     private func token()->String {
-        let salt=Array(("hafi:"+identity).utf8)
-        var result=[UInt8](repeating:0,count:32)
-        let status=CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2),password,password.utf8.count,salt,salt.count,CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),120000,&result,32)
-        return status==kCCSuccess ? Data(result).base64EncodedString():""
+        let key=AccountService.lookup(market,identity).map{market.members[$0].identity} ?? identity
+        return AccountService.derive(password,key)
     }
     private func submit(){
         focused=false;error=""
@@ -151,7 +166,7 @@ struct AccountPage:View {
             signedIn=true
         } else if step==0 {
             guard Market.phoneOK(identity),!password.isEmpty else{error="Enter a phone number with 7–15 digits and a password.";return}
-            guard !market.members.contains(where:{$0.identity==identity}) else{error="This number is registered. Sign in instead.";return}
+            guard AccountService.lookup(market,identity)==nil else{error="This number is registered. Sign in instead.";return}
             step=1
         } else if step==1 {
             guard code==Market.otp else{error="Use the six-digit demo code.";return}
@@ -203,6 +218,9 @@ struct AccountPage:View {
                     PrimaryAction(title:step==0 ? (signup ? "Sign Up":"Sign In") : step==1 ? "Verify code":"Continue",icon:step==1 ? "checkmark.shield":"arrow.right",perform:submit)
                         .accessibilityIdentifier(step==0 ? (signup ? "createAccount":"loginAccount") : (step==1 ? "Verify code":"Continue"))
                     if step==0 {
+                        if !signup {Button("Forgot password?"){forgot=true}.sheet(isPresented:$forgot){
+                            NavigationStack{CredentialsView(market:$market,reset:true,external:true).toolbar{Button("Close"){forgot=false}}}
+                        }}
                         HStack{Rectangle().frame(height:0.5);Text("or").fixedSize();Rectangle().frame(height:0.5)}.foregroundStyle(.tertiary)
                         Button {social=true} label:{HStack {Text("G").font(.title3.bold()).foregroundStyle(.blue).accessibilityHidden(true);Text("Sign in with Google")}.frame(maxWidth:.infinity,minHeight:50).background(Color(uiColor:.secondarySystemGroupedBackground),in:Capsule())}.buttonStyle(.plain)
                         Button {social=true} label:{Label("Sign in with Apple",systemImage:"apple.logo").frame(maxWidth:.infinity,minHeight:50).foregroundStyle(Color(uiColor:.systemBackground)).background(Color.primary,in:Capsule())}.buttonStyle(.plain)

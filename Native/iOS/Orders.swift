@@ -179,6 +179,7 @@ final class DeviceAlerts:NSObject,UNUserNotificationCenterDelegate,ObservableObj
     static func install(){UNUserNotificationCenter.current().delegate=shared}
     func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse,withCompletionHandler completionHandler:@escaping ()->Void){
         let id=response.notification.request.identifier
+        if id=="deactivation"{completionHandler();return}
         DispatchQueue.main.async {self.pending=id;completionHandler()}
     }
     static func enable(){

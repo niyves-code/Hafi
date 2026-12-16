@@ -45,28 +45,23 @@ struct ProfileEditor:View {
     @Binding var market:Market
     var body:some View {
         Form {
+            Section {
+                ProfileHeader(banner:market.me.account.banner,photo:market.shop.avatar,initials:market.me.initials)
+                Text(market.me.fullName).font(.title2.bold())
+                Text(market.me.account.area+" · Member since "+Days.text(market.me.account.joined)).foregroundStyle(.secondary)
+                if market.me.account.verified {Label("Phone verified",systemImage:"checkmark.seal.fill").foregroundStyle(Color.hafi)}
+                ImageEditor(title:"Profile picture",photo:$market.shop.avatar)
+                ImageEditor(title:"Profile banner",photo:$market.me.account.banner,wide:true)
+            }
             Section("Personal details"){
-                Text(market.me.identity).font(.subheadline).foregroundStyle(.secondary)
                 TextField("First name",text:$market.me.first)
                 TextField("Middle name",text:$market.me.middle)
                 TextField("Last name",text:$market.me.last)
+                TextField("Neighbourhood",text:$market.me.account.area)
             }
-            Section("Public profile"){
-                Pictures(photos:Binding(get:{market.shop.avatar.map{[$0]} ?? []},set:{market.shop.avatar=$0.first}),limit:1)
-                TextField("Shop or provider name",text:$market.shop.name)
-                Picker("Neighbourhood",selection:$market.shop.area){
-                    ForEach(market.desk.zones,id:\.self){Text($0)}
-                }
-            }
-            BillingSettings(market:$market)
+            Section("My shops"){ShopLinks(market:$market)}
             Section("Availability"){WorkCalendar(provider:market.shop,busy:market.blockedHours(market.current))}
-            Section {
-                ForEach(0..<7,id:\.self){day in
-                    Toggle(["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"][day],isOn:Binding(get:{market.shop.days.contains(day)},set:{value in
-                        if market.shop.days.contains(day) != value {market.shop.toggle(day)}
-                    }))
-                }
-            } header:{Text("Regular working days")} footer:{Text("Changes save automatically and appear on your listings.")}
+            Section {WeeklySchedule(days:$market.shop.days)} header:{Text("Regular working days")} footer:{Text("Changes save automatically for your main shop.")}
         }.marketList($market).navigationTitle("Profile")
     }
 }
@@ -89,7 +84,7 @@ struct ShopHome:View {
         .toolbar {
             if !buyer {ToolbarItem(placement:.topBarTrailing){Button {editor=Listing()} label:{Label("Add listing",systemImage:"plus")}}}
         }
-        .sheet(item:$editor){ item in ListingEditor(listing:item,provider:market.shop,shops:WalletService.shops(market),busy:market.blockedHours(market.current),onSave:{guard market.canSave($0) else{return false};market.save($0);return true}) }
+        .sheet(item:$editor){ item in ListingEditor(listing:item,provider:market.shop,tax:{ShopService.get(market,market.current,$0 ?? WalletService.primary).tax},shops:WalletService.shops(market),busy:market.blockedHours(market.current),onSave:{guard market.canSave($0) else{return false};market.save($0);return true}) }
         .sheet(item:$viewing){ item in
             if let pair=market.visible.first(where:{$0.1.id==item.id}){
                 NavigationStack {ListingDetail(market:$market,item:item,seller:pair.0,pricing:item.cheapest(filter)?.id)}
@@ -101,8 +96,8 @@ struct ShopHome:View {
     }
     @ViewBuilder private var ownerSections:some View {
         Section {
-            NavigationLink {ProfileEditor(market:$market)} label:{
-                Label {VStack(alignment:.leading){Text(market.shop.name).font(.headline);Text(market.shop.area+" · Edit profile").font(.caption).foregroundStyle(.secondary)}} icon:{Image(systemName:"storefront.fill")}
+            NavigationLink {List{ShopLinks(market:$market)}.navigationTitle("Shop Profile")} label:{
+                Label("Shop Profile",systemImage:"storefront.fill")
             }
             DisclosureGroup("Working calendar"){WorkCalendar(provider:market.shop,busy:market.blockedHours(market.current))}
             NavigationLink {ShopReviews(market:$market,seller:market.current)} label:{Label("Shop reviews",systemImage:"star")}
@@ -161,7 +156,7 @@ struct ShopHome:View {
                             Image(systemName:item.service ? "wrench.and.screwdriver.fill":"shippingbox.fill").frame(width:40,height:40).background(Color.hafi.opacity(0.12),in:Circle()).foregroundStyle(Color.hafi)
                             VStack(alignment:.leading,spacing:4) {
                                 Text(item.name).font(.headline)
-                                Text(market.members[i].profile.name+" · "+market.members[i].profile.area+" · "+market.reputation(i)).font(.caption).foregroundStyle(.secondary)
+                                Text(ShopService.get(market,i,item.walletShop ?? WalletService.primary)["name"]+" · "+ShopService.get(market,i,item.walletShop ?? WalletService.primary)["area"]+" · "+market.reputation(i)).font(.caption).foregroundStyle(.secondary)
                                 Text(item.bookable ? item.priceLabel(filter):"Unavailable").font(.subheadline.weight(.medium)).foregroundStyle(Color.hafi)
                             }
                             Spacer()
@@ -177,6 +172,7 @@ struct ListingEditor:View {
     @Environment(\.dismiss) private var dismiss
     @State var listing:Listing
     let provider:Provider
+    let tax:(String?)->Int
     let shops:[WalletService.Shop]
     let busy:[Range<Int>]
     let onSave:(Listing)->Bool
@@ -226,7 +222,8 @@ struct ListingEditor:View {
             }.scrollDismissesKeyboard(.interactively).alert("Check this listing",isPresented:$invalid){Button("OK",role:.cancel){}} message:{Text("Check required fields, pricing and stock. Keep the listing type and reserved units for open orders.")}
             .sheet(item:$editingRate){draft in RateEditor(listing:$listing,draft:draft)}
             .navigationTitle("Listing").navigationBarTitleDisplayMode(.inline)
-            .onAppear{inventory=String(listing.remaining);price=String(listing.price);discount=String(listing.discount ?? 0);rate=listing.name.isEmpty && provider.billing.qualified ? String(Double(TaxConfig.defaultVAT)/100):listing.percent}
+            .onAppear{inventory=String(listing.remaining);price=String(listing.price);discount=String(listing.discount ?? 0);rate=listing.name.isEmpty && provider.billing.qualified ? String(Double(tax(listing.walletShop))/100):listing.percent}
+            .onChange(of:listing.walletShop){_,key in if listing.name.isEmpty {rate=String(Double(tax(key))/100)}}
             .toolbar {
                 ToolbarItem(placement:.cancellationAction){Button("Cancel"){dismiss()}}
                 ToolbarItem(placement:.confirmationAction){Button("Save"){
@@ -251,7 +248,7 @@ struct ListingDetail:View {
     @State private var orderRoute:OrderRoute?
     @State var pricing:String?=nil
     var body:some View {
-        let shop=market.members[seller].profile
+        let shop=ShopService.provider(market,seller,item.walletShop ?? WalletService.primary)
         List {
             Section {
                 VStack(alignment:.leading,spacing:6) {
@@ -269,7 +266,7 @@ struct ListingDetail:View {
             if item.timed {DurationChoices(item:item,selected:$pricing)}
             Section(shop.name+" · "+shop.area){
                 SaveShop(market:$market,seller:seller)
-                NavigationLink {ShopReviews(market:$market,seller:seller)} label:{Text(market.reputation(seller))}
+                NavigationLink {ShopReviews(market:$market,seller:seller,key:item.walletShop ?? WalletService.primary)} label:{Text(market.reputation(seller))}
                 Text("Service · "+market.stars(seller,item:item.id).label).font(.caption)
                 WorkCalendar(provider:shop,busy:market.blockedHours(seller))
             }
@@ -309,13 +306,13 @@ struct Alerts:View {
                 }
                 Section("Activity") {
                     if market.purchases.isEmpty && market.desk.orders.isEmpty {Text("No activity yet.")}
-                    ForEach(market.desk.orders.indices.filter{market.desk.orders[$0].orderOnly != true},id:\.self){i in
+                    ForEach(market.desk.orders.indices.filter{market.me.account.alerts[2] && market.desk.orders[$0].orderOnly != true},id:\.self){i in
                         let r=market.desk.orders[i]
                         NavigationLink {
                             AskReference(market:$market,request:r,title:r.label,area:r.area)
                         }label:{Label(r.label+" · \(r.quotes.count) quotes",systemImage:"bubble.left")}
                     }
-                    ForEach(market.purchases){r in
+                    ForEach(market.me.account.alerts[3] ? market.purchases:[]){r in
                         NavigationLink {
                             if let b=market.issuedDocument(r){DocumentView(market:$market,id:b.id)}
                             else {ReceiptView(market:$market,id:r.id)}

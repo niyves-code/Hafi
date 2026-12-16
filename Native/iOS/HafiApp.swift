@@ -105,12 +105,6 @@ struct HafiView: View {
             if !show && desk.page == page { send(root) }
         })
     }
-    private var language: Binding<Bool> {
-        Binding(get:{desk.english},set:{if $0 != desk.english {send("language")}})
-    }
-    private var area: Binding<Int> {
-        Binding(get:{desk.area},set:{send("area",$0)})
-    }
     var body: some View {
         TabView(selection:selection) {
             NavigationStack { ask }
@@ -154,7 +148,7 @@ struct HafiView: View {
                 ZStack(alignment:.topLeading) {
                     Lakeshore().accessibilityHidden(true)
                     VStack(alignment:.leading,spacing:5) {
-                        Text(t("Que cherchez-vous ?","What do you need?"))
+                        Text(desk.askTitle)
                             .font(.largeTitle.bold()).tracking(-1).accessibilityAddTraits(.isHeader)
                         Label("Bujumbura · Goods & services",systemImage:"mappin.and.ellipse").font(.subheadline.weight(.medium))
                     }.foregroundStyle(scheme == .dark ? Color.white : Color(red:0.03,green:0.23,blue:0.21))
@@ -340,9 +334,8 @@ struct HafiView: View {
         }
     }
     private var languagePicker: some View {
-        Picker(selection:language) {
-            Text("English").tag(true)
-            Text("Français").tag(false)
+        Picker(selection:Binding(get:{market.me.account.language},set:{AccountService.language(&market,$0)})) {
+            ForEach(ProfileConfig.languages.indices,id:\.self){Text(ProfileConfig.languages[$0]).tag($0)}
         } label:{Label(t("Langue","Language"),systemImage:"globe")}
     }
     private var more: some View {
@@ -355,13 +348,7 @@ struct HafiView: View {
                 NavigationLink { PurchaseHistory(market:$market) } label:{Label(t("Achats et factures","Purchases & invoices"),systemImage:"doc.text")}
             }
             Section {
-                NavigationLink { Form {
-                languagePicker
-                Picker(selection:area){
-                    ForEach(desk.zones.indices,id:\.self){i in Text(desk.zones[i]).tag(i)}
-                } label:{Label(t("Retrait","Pickup area"),systemImage:"mappin.and.ellipse")}
-                Toggle("In-app notifications",isOn:$market.me.notifications)
-                }.navigationTitle(t("Réglages","Settings")) } label:{Label(t("Réglages","Settings"),systemImage:"gearshape")}
+                NavigationLink {SettingsView(market:$market,logout:logout) } label:{Label(t("Réglages","Settings"),systemImage:"gearshape")}
             }
             Section {
                 Button {help=true} label:{Label(t("Mode d’emploi","How to use Hafi"),systemImage:"questionmark.circle")}

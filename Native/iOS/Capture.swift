@@ -111,7 +111,7 @@ final class AskCapture:NSObject,ObservableObject,CLLocationManagerDelegate {
 
 extension Attachment {
     private static var folder:URL {URL.applicationSupportDirectory.appending(path:"Photos")}
-    var image:UIImage? {UIImage(contentsOfFile:Self.folder.appending(path:file).path)}
+    var image:UIImage? {file.hasPrefix("seed-") ? MediaService.artwork(file):UIImage(contentsOfFile:Self.folder.appending(path:file).path)}
     static func save(_ image:UIImage,name:String="") throws ->Attachment {
         let factor=min(1,1200/max(image.size.width,image.size.height))
         let size=CGSize(width:image.size.width*factor,height:image.size.height*factor)
@@ -130,7 +130,7 @@ extension Attachment {
         return Attachment(file:file,hint:AIService.imageHint(name,red:Int(rgba[0]),green:Int(rgba[1]),blue:Int(rgba[2])))
     }
 }
-private struct NativeCamera:UIViewControllerRepresentable {
+struct NativeCamera:UIViewControllerRepresentable {
     var finish:(UIImage?)->Void
     class Coordinator:NSObject,UINavigationControllerDelegate,UIImagePickerControllerDelegate {
         let owner:NativeCamera
