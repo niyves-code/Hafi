@@ -18,7 +18,19 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class MainActivity extends Activity {
     static { System.loadLibrary("hafi"); }
     private static native byte[] update(byte[] previous, byte[] action, int index, byte[] field);
-    static final int GREEN=0xff0a453b, INK=0xff12312b, PAPER=0xfff6f7f1, LIME=0xffdef785,
+    final SettingsControls settings=new SettingsControls(this);
+    boolean appliedDark;
+    boolean darkMode(){
+        int mode=view==null?0:view.optInt("theme");
+        return mode==2 || (mode==0 && HafiNavigationBar.night(this));
+    }
+    void palette(){
+        boolean dark=darkMode();
+        GREEN=dark?0xff93e7ca:0xff0a453b;INK=dark?0xffedf7f1:0xff12312b;PAPER=dark?0xff101a17:0xfff6f7f1;
+        LIME=dark?0xff133e33:0xffdef785;MINT=dark?0xff1c4137:0xffdeefe3;
+        MUTED=dark?0xffb2c6bd:0xff516b60;WHITE=dark?0xff192823:0xffffffff;BORDER=dark?0xff35564b:0xffd6e1da;
+    }
+    int GREEN=0xff0a453b, INK=0xff12312b, PAPER=0xfff6f7f1, LIME=0xffdef785,
         MINT=0xffdeefe3, MUTED=0xff516b60, WHITE=0xffffffff, BORDER=0xffd6e1da;
     static final int MATCH=-1, WRAP=-2;
     JSONObject view,state;
@@ -235,10 +247,11 @@ public final class MainActivity extends Activity {
             });
         }
         if(image==null)throw new java.io.IOException();
-        String file=java.util.UUID.randomUUID().toString()+".jpg";
-        try(java.io.FileOutputStream out=openFileOutput(file,MODE_PRIVATE)){
-            if(!image.compress(Bitmap.CompressFormat.JPEG,80,out))throw new java.io.IOException();
+        if(view.optString("route").equals("profile")||view.optString("route").equals("shopProfile")){
+            if(settings.cropType>=0)MediaService.crop(this,image,settings.cropType);
+            settings.cropType=-1;return;
         }
+        String file=MediaService.save(this,image);
         Bitmap sample=Bitmap.createScaledBitmap(image,12,12,true);
         int r=0,g=0,b=0;
         for(int x=0;x<12;x++)for(int y=0;y<12;y++){
@@ -306,7 +319,7 @@ public final class MainActivity extends Activity {
                 int width=Math.min(1560,getResources().getDisplayMetrics().widthPixels);
                 int height=(int)((double)page.getHeight()/page.getWidth()*width);
                 Bitmap bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
-                bitmap.eraseColor(WHITE);
+                bitmap.eraseColor(Color.WHITE);
                 page.render(bitmap,null,null,android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
                 ScrollView paper=new ScrollView(this);
                 ImageView pageView=new ImageView(this);
@@ -351,7 +364,12 @@ public final class MainActivity extends Activity {
             clock.postDelayed(this,20000);
         }
     };
-    @Override protected void onResume(){super.onResume();clock.post(reconcileOrders);}
+    @Override protected void onResume(){
+        super.onResume();clock.post(reconcileOrders);
+        if(settings.checking || view!=null && view.optString("route").equals("grace")){
+            settings.checking=false;apply("refresh",0);
+        }
+    }
     @Override protected void onPause(){clock.removeCallbacks(reconcileOrders);super.onPause();}
     void publishOrders(JSONArray notices){
         if(notices==null || notices.length()==0)return;
@@ -373,6 +391,7 @@ public final class MainActivity extends Activity {
     }
     void act(String key,int i) {
         if(view!=null && view.optBoolean("progress"))return;
+        if(settings.intercept(key,i))return;
         if(key.equals("note")){recordNote();return;}
         if(key.equals("playVoice")){playNote(i);return;}
         if(key.equals("voice")){language=i;capture(VOICE);return;}
@@ -427,11 +446,24 @@ public final class MainActivity extends Activity {
             if(field!=null)packet.put("core",field.getText().toString());
             for(String k:fields.keySet())if(!k.equals("secret"))packet.put(k,fields.get(k).getText().toString());
             for(String k:extra.keySet())packet.put(k,extra.get(k));extra.clear();
-            if(key.equals("auth"))packet.put("secret",derive(packet.optString("login"),fields.get("secret").getText().toString()));
+            settings.authorize(key,packet);
             view=new JSONObject(new String(update(saved.getBytes(UTF_8),key.getBytes(UTF_8),i,packet.toString().getBytes(UTF_8)),UTF_8));
             state=view.getJSONObject("state");saved=view.getString("session");
-            if(view.getBoolean("signed"))getPreferences(0).edit().putString("market1",view.getString("storage")).apply();
+            getPreferences(0).edit().putString("market1",view.getString("storage")).apply();
+            JSONArray discard=view.getJSONArray("discard");
+            for(int j=0;j<discard.length();j++)deleteFile(discard.getString(j));
             drawScreen();
+            if(key.equals("deleteNow") && view.optString("route").equals("grace")){
+                String text=view.getJSONArray("blocks").getJSONObject(0).getString("detail");
+                notice(text);
+                if(android.os.Build.VERSION.SDK_INT<33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==0){
+                    android.app.NotificationManager nm=getSystemService(android.app.NotificationManager.class);
+                    nm.createNotificationChannel(new android.app.NotificationChannel("account","Account",3));
+                    nm.notify(90,new android.app.Notification.Builder(this,"account").setSmallIcon(android.R.drawable.stat_notify_more)
+                        .setContentTitle("Account deactivated").setContentText(text).setStyle(new android.app.Notification.BigTextStyle().bigText(text)).build());
+                }
+            }
+            if(key.equals("restore"))getSystemService(android.app.NotificationManager.class).cancel(90);
             publishOrders(view.optJSONArray("alerts"));
             if(view.optBoolean("progress")){
                 add(body,new ProgressBar(this),20);
@@ -519,6 +551,7 @@ public final class MainActivity extends Activity {
         add(body,group,15);
     }
     void drawScreen() throws JSONException {
+        palette();settings.secrets.clear();
         boolean en=state.getBoolean("english"); field=null;fields.clear();
         LinearLayout root=row(true);root.setBackgroundColor(PAPER);
         LinearLayout head=row(false);pad(head,20,9);
@@ -531,7 +564,7 @@ public final class MainActivity extends Activity {
             chats.addView(icon,dp(25),dp(25));
             int n=view.optInt("unread");
             if(n>0){
-                HafiNavigationBar.Colors palette=new HafiNavigationBar.Colors(false);
+                HafiNavigationBar.Colors palette=new HafiNavigationBar.Colors(darkMode());
                 TextView badge=pill(HafiNavigationBar.count(n),palette.onBadge,palette.badge,0,21,12);
                 badge.setMinWidth(dp(22));
                 chats.addView(badge);
@@ -546,9 +579,15 @@ public final class MainActivity extends Activity {
         boolean compact=getResources().getConfiguration().screenWidthDp<360 || getResources().getConfiguration().fontScale>1.2f;
         TextView demo=txt(en?"DEMO":"DÉMO",11,MUTED,true);pad(demo,12,0);if(!compact)head.addView(demo);
         if(!view.getString("back").equals("exit") && (!view.getBoolean("signed") || !java.util.Arrays.asList("shop","more","core").contains(view.optString("route")) || view.optString("route").equals("core") && !state.optString("page").equals("history"))){
-            TextView back=pill("‹ Back",GREEN,WHITE,0,38,15);bind(back,"back",0);head.addView(back);
+            TextView back=pill("‹ Back",GREEN,WHITE,0,48,15);bind(back,"back",0);head.addView(back);
         } else if(view.getBoolean("signed")) {
-        TextView lang=pill(en?"FR":"EN",GREEN,WHITE,0,36,14);bind(lang,"language",0);lang.setMinWidth(dp(46));head.addView(lang);
+            String[] codes={"EN","FR","SW","RN"};
+            int locale=state.optInt("preferredLanguage",en?0:1);
+            TextView lang=pill(codes[locale],GREEN,WHITE,0,48,14);lang.setMinWidth(dp(48));
+            lang.setContentDescription("Language · "+codes[locale]);
+            lang.setOnClickListener(v->new android.app.AlertDialog.Builder(this).setTitle("Language")
+                .setSingleChoiceItems(new String[]{"English","Français","Kiswahili","Kirundi"},locale,(d,n)->{d.dismiss();act("prefLanguage",n);}).show());
+            head.addView(lang);
         }
         add(root,head,0);
         errorView=null;scroll=new MarketScroll();body=row(true);pad(body,18,6);
@@ -557,10 +596,10 @@ public final class MainActivity extends Activity {
         for(int j=0;j<blocks.length();j++) render(blocks.getJSONObject(j));
         body.setPadding(dp(18),dp(5),dp(18),dp(18));
         if(!view.getBoolean("signed")){
+            configureWindow(false);
             if(shell!=null){
                 shell=null;
                 navigation=null;
-                configureWindow(false);
             }
             setContentView(root);
             return;
@@ -568,6 +607,7 @@ public final class MainActivity extends Activity {
         if(shell==null){
             shell=row(true);
             navigation=new HafiNavigationBar(this,this::selectTab);
+            appliedDark=darkMode();
             shell.addView(root,new LinearLayout.LayoutParams(MATCH,0,1));
             add(shell,navigation,0);
             configureWindow(true);
@@ -587,9 +627,10 @@ public final class MainActivity extends Activity {
             shell.removeViewAt(0);
             shell.addView(root,0,new LinearLayout.LayoutParams(MATCH,0,1));
         }
+        if(appliedDark!=darkMode()){appliedDark=darkMode();navigation.applyTheme();configureWindow(true);}
         int replies=ReplyBadges.unread(getPreferences(0),state,view.optString("route"));
         navigation.setProfile(view.optString("initials"),view.optString("avatar"));
-        navigation.update(view.getJSONArray("tabs"),view.getInt("tab"),replies,view.optInt("unread"),en);
+        navigation.update(view.getJSONArray("tabs"),view.getInt("tab"),view.optBoolean("replyAlerts")?replies:0,view.optInt("unread"),en);
     }
 
     LinearLayout shell;
@@ -611,7 +652,7 @@ public final class MainActivity extends Activity {
 
     private void configureWindow(boolean signed){
         Window window=getWindow();
-        boolean dark=signed && HafiNavigationBar.night(this);
+        boolean dark=darkMode();
         int surface=signed ? new HafiNavigationBar.Colors(dark).surface : WHITE;
         if(signed)shell.setBackgroundColor(surface);
         window.setStatusBarColor(PAPER);
@@ -623,19 +664,18 @@ public final class MainActivity extends Activity {
             if(controller!=null){
                 int status=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
                 int nav=WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                controller.setSystemBarsAppearance(dark ? status : status|nav,status|nav);
+                controller.setSystemBarsAppearance(dark ? 0 : status|nav,status|nav);
             }
         }else{
             // API 28–29 use the platform's fitted decor and adjustResize.
-            window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR |
-                (dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));
+            window.getDecorView().setSystemUiVisibility(dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         }
     }
 
     @Override public void onConfigurationChanged(android.content.res.Configuration config){
         super.onConfigurationChanged(config);
-        if(navigation!=null){
-            navigation.applyTheme();
+        if(navigation!=null && appliedDark!=darkMode()){
+            apply("refresh",0);
             configureWindow(true);
             shell.requestApplyInsets();
         }
@@ -643,6 +683,7 @@ public final class MainActivity extends Activity {
     void render(JSONObject b) throws JSONException {
         String k=b.getString("kind"),title=b.getString("title"),detail=b.getString("detail"),a=b.getString("action");
         int index=b.getInt("index");JSONArray opts=b.getJSONArray("items");
+        if(settings.render(k,title,a,index,detail,opts))return;
         switch(k){
             case "audioFiles":break;
             case "bubble":{
@@ -665,7 +706,7 @@ public final class MainActivity extends Activity {
                 LinearLayout thread=row(false),text=row(true);pad(thread,13,14);thread.setBackground(bg(WHITE,17,0));
                 String avatar=opts.optString(0);
                 BitmapFactory.Options settings=new BitmapFactory.Options();settings.inSampleSize=4;
-                Bitmap photo=avatar.isEmpty()?null:BitmapFactory.decodeFile(getFileStreamPath(avatar).getPath(),settings);
+                Bitmap photo=MediaService.read(this,avatar,4);
                 if(photo==null){
                     TextView letter=pill(title.isEmpty()?"?":title.substring(0,1),GREEN,MINT,0,44,20);
                     letter.setBackground(bg(MINT,24,0));thread.addView(letter,dp(44),dp(44));
@@ -714,7 +755,7 @@ public final class MainActivity extends Activity {
             case "field":{
                 add(body,txt(title,14,INK,true),13);
                 EditText box=new EditText(this);box.setTextSize(16);box.setTextColor(INK);box.setBackground(bg(WHITE,14,BORDER));
-                pad(box,14,12);boolean multiline=java.util.Arrays.asList("description","askText","review","message","destination","reason","address","addressLine","terms","summary","rateNote").contains(a)||a.startsWith("reply");
+                pad(box,14,12);boolean multiline=java.util.Arrays.asList("description","askText","review","message","destination","reason","address","addressLine","terms","summary","rateNote").contains(a)||a.startsWith("reply")||a.startsWith("s.")||a.equals("support");
                 box.setSingleLine(!multiline);box.setText(detail);
                 if(a.equals("askText")){box.setHint("A ride, rice, an electrician…");box.setMinLines(2);}
                 if(a.equals("address"))box.setHint("Address or "+opts.optString(0));
@@ -722,6 +763,7 @@ public final class MainActivity extends Activity {
                 if(a.equals("walletPhone"))box.setInputType(InputType.TYPE_CLASS_PHONE);
                 if(a.equals("low")||a.equals("high")||a.equals("qty"))box.setInputType(InputType.TYPE_CLASS_NUMBER);
                 box.setContentDescription(title);
+                if(a.equals("secret")||a.equals("otp"))box.setSaveEnabled(false);
                 if(a.equals("secret"))box.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
                 if(a.equals("login")&&view.optString("route").equals("signup"))box.setInputType(InputType.TYPE_CLASS_PHONE);
                 if(a.equals("ratePrice")||a.equals("rateDays")||a.equals("rateMin")||a.equals("priceLow")||a.equals("priceHigh")||a.equals("stock")||a.endsWith("Fee")||a.equals("price")||a.equals("discount")||a.equals("withholding")||a.equals("received")||a.equals("offer")||a.equals("otp"))box.setInputType(InputType.TYPE_CLASS_NUMBER);

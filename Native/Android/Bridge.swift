@@ -19,7 +19,9 @@ private struct Screen: Codable {
     var billingSales=false,billFrench=false,billID="",verified=""
     var paymentMethod=PayMethod.cash,billFilters=BillFilter()
     var due:Int?
-    var profileVat=false,profileFrench=false
+    var shopEdit=ShopDetails(),branch=WalletService.primary,publicKey=WalletService.primary
+    var resetOutside=false,reasonIndex=0,feedback=""
+    var pendingNumber=""
     var page="signin",buyer=false, sales=false,period=4, month=Days.start(Days.today)
     var draft=[String:String]()
     var phone="",token="",error=""
@@ -33,16 +35,20 @@ private struct Screen: Codable {
     var shopQuery="", reviewOrigin="shop", reviewedShop=0
     var rating=0,serviceRating=0, reviewPhoto:Attachment?
     var origin="more"
-    var signed:Bool { !["signin","signup","otp","names"].contains(page) }
+    var signed:Bool { !["signin","signup","otp","names","grace"].contains(page) && !resetOutside }
     var core:Desk {get{market.desk} set{market.desk=newValue}}
     var tab:Int {
         if ["chat","chats","nearby","response"].contains(page){return 1}
         if page=="profile"{return 3}
         if page=="core" {return core.tab}
         if ["historyBills","reports","invoice"].contains(page) {return origin=="more" ? 4:2}
-        return ["more","alerts","settings","favorites"].contains(page) ? 4:2
+        if ["more","alerts","settings","favorites","phoneNumber","phoneCode","emailEdit","changePassword",
+            "resetPhone","resetCode","help","reportIssue","termsPage","privacyPage","deleteWarning","blockers","deleteFinal"].contains(page) {return 4}
+        return 2
     }
     var back:String {
+        if page=="grace"{return "logout"}
+        if resetOutside{return "signin"}
         if returning {return "pop"}
         switch page {
         case "rateEditor":return "cancelRate"
@@ -103,7 +109,7 @@ private struct Screen: Codable {
     }
     var askBlocks:[Block] {
         let d=core.draft
-        var b=[Block("hero","What do you need?","Goods & services near you")]
+        var b=[Block("hero",core.askTitle,"Goods & services near you")]
         if !core.warning.isEmpty{b.append(Block("error",core.warning))}
         b.append(Block("field","Your Ask",d.text,"askText"))
         b.append(Block("tools",AIService.languages[d.language],"","",AIService.languages,d.language))
@@ -142,6 +148,20 @@ private struct Screen: Codable {
         var inputs=fields
         let offset=Int(inputs.removeValue(forKey:"scrollY") ?? "") ?? 0
         restoreOffset=nil
+        feedback=""
+        if page=="grace" {
+            if key=="restore" && AccountService.restore(&market){page="core"}
+            if key=="back" || key=="logout"{self=Screen(market:market)}
+            return
+        }
+        if page=="shopProfile" {
+            for (k,v) in fields where k.hasPrefix("s."){shopEdit.edit(String(k.dropFirst(2)),v)}
+        }
+        if ["secureSave","deleteNow","saveShop","phoneVerify"].contains(key) {
+            securityAction(key,fields)
+            if key=="saveShop" && error.isEmpty {restoreOffset=0}
+            return
+        }
         if key=="back",restorePrevious(){return}
         if ["ask","shop","history","more","again","logout"].contains(key){trail=[]}
         let links=[
@@ -149,6 +169,7 @@ private struct Screen: Codable {
             "billRef","historyDocument","verifyLink","noticeOrder","noticeAsk","noticePurchase","chatAsk",
             "o.chat","o.bill","o.credit","o.rate","details","edit","add","reviews","showDocument","invoice",
             "rating","ordersBuyer","ordersSeller","ordersRider","ordersFees","ordersWallet","ordersCart","listBills",
+            "shops","shopProfile","phoneNumber","phoneCode","emailEdit","changePassword","resetPhone","resetCode","help","reportIssue","termsPage","privacyPage","deleteWarning","blockers","deleteFinal","shopChat",
             "profile","reports","historyBills","favorites","settings","alerts","respond","open","newRate","editRate"
         ]
         let refresh=key=="refresh" || key=="orderTick"
@@ -200,6 +221,7 @@ private struct Screen: Codable {
         }
         if page != "core" {for (k,v) in inputs where !["result","nameHint","red","green","blue","core","secret","otp"].contains(k){draft[k]=v}}
         func text(_ name:String)->String {(draft[name] ?? "").trimmingCharacters(in:.whitespacesAndNewlines)}
+        if profileAction(k,index,inputs){return}
         if handleDocument(k,index,inputs){return}
         let names=[text("first"),text("middle"),text("last")]
         switch k {
@@ -217,7 +239,7 @@ private struct Screen: Codable {
             guard let room=ChatService.room(market,thread) else{return}
             if room.buying {core.perform("open",value:room.order);page="core"}
             else {page="chatRequest"}
-        case "signin","signup":page=k;draft=[:];token=""
+        case "signin","signup":page=k;draft=[:];token="";resetOutside=false
         case "auth":
             phone=Market.identity(text("login"))
             token=inputs["secret"] ?? ""
@@ -225,7 +247,7 @@ private struct Screen: Codable {
                 if market.login(phone,token){page="core";draft=[:];token=""}
                 else {error="Check your email or phone and password."}
             } else if Market.phoneOK(phone) && !token.isEmpty {
-                guard !market.members.contains(where:{$0.identity==phone}) else{error="Already registered. Sign in instead.";return}
+                guard AccountService.lookup(market,phone)==nil else{error="Already registered. Sign in instead.";return}
                 page="otp"
             } else {error="Use a phone number with 7–15 digits and a password."}
         case "verify":if inputs["otp"]==Market.otp {page="names"}else{error="Use the six-digit demo code."}
@@ -242,24 +264,19 @@ private struct Screen: Codable {
             page=k
             if k=="profile" {
                 month=Days.start(Days.today)
-                let billing=market.shop.billing
-                profileVat=billing.vat;profileFrench=billing.french
-                draft=["phone":billing.phone,"tin":billing.tin,"addressLine":billing.address,"terms":billing.terms,"first":market.me.first,"middle":market.me.middle,"last":market.me.last,"name":market.shop.name]
+                draft=["first":market.me.first,"middle":market.me.middle,"last":market.me.last,"neighbourhood":market.me.account.area]
             }
-        case "vat":profileVat.toggle()
-        case "billDefault":profileFrench=index==1
         case "saveProfile":
-            guard !names[0].isEmpty,!names[2].isEmpty,!text("name").isEmpty else {error="Enter first, last and shop names.";return}
-            market.shop.billing=BillingProfile(phone:text("phone"),address:text("addressLine"),tin:text("tin"),terms:text("terms"),vat:profileVat,french:profileFrench)
-            market.me.first=names[0];market.me.middle=names[1];market.me.last=names[2];market.shop.name=text("name")
+            guard !names[0].isEmpty,!names[2].isEmpty else{error="Enter first and last names.";return}
+            market.me.first=names[0];market.me.middle=names[1];market.me.last=names[2]
+            market.me.account.area=text("neighbourhood")
             if !restorePrevious(){page=origin}
-        case "shopArea":market.shop.area=core.zones[index]
         case "weekday":market.shop.toggle(index)
         case "notifications":market.me.notifications.toggle()
         case "month":month=Days.start(month,index)
         case "edit","add":
             listing=k=="add" ? Listing():market.shop.listings[index]
-            if k=="add" && market.shop.billing.qualified{listing.rate=TaxConfig.defaultVAT}
+            if k=="add" && market.shop.billing.qualified{listing.rate=ShopService.get(market,market.current).tax}
             draft=["stock":String(listing.remaining),"unit":listing.unit ?? "","discount":String(listing.discount ?? 0),"name":listing.name,"summary":listing.summary,"description":listing.details,"price":String(listing.price),"rate":listing.percent]
             page="editor"
         case "chat":
@@ -319,8 +336,10 @@ private struct Screen: Codable {
         case "shopSearch":shopQuery=text("query")
         case "favorites":page=k
         case "heart","bookmark":market.toggleSave(index,favorite:k=="heart")
-        case "again":market.askAgain(index);page="core";draft=[:]
-        case "reviews":reviewOrigin=page;reviewedShop=index;page=k;draft=[:];month=Days.start(Days.today)
+        case "again":market.askAgain(index,shopKey:page=="reviews" ? publicKey:nil);page="core";draft=[:]
+        case "reviews":
+            publicKey=page=="shopProfile" ? branch:page=="details" ? market.visible[selected].1.walletShop ?? WalletService.primary:WalletService.primary
+            reviewOrigin=page;reviewedShop=index;page=k;draft=[:];month=Days.start(Days.today)
         case "reviewsBack":page=reviewOrigin;draft=[:]
         case "flagFake","flagAbuse":market.reportReview(market.records[index].id,k=="flagFake" ? "Fake":"Abusive")
         case "ownerReply":
@@ -358,7 +377,11 @@ private struct Screen: Codable {
             if let rates=listing.rates,rates.indices.contains(index){listing.rates?[index].enabled.toggle()}
         case "listingWallet":
             let shops=WalletService.shops(market)
-            if shops.indices.contains(index){listing.walletShop=index==0 ? nil:shops[index].id}
+            if shops.indices.contains(index){
+                listing.walletShop=index==0 ? nil:shops[index].id
+                let d=ShopService.get(market,market.current,shops[index].id)
+                if listing.name.isEmpty{draft["rate"]=d.billing.qualified ? d["rate"]:"0"}
+            }
         case "kind":listing.service=index==0
         case "availability":listing.available.toggle()
         case "publish":listing.enabled.toggle()
@@ -384,7 +407,8 @@ private struct Screen: Codable {
         case "invoice":selected=index;page=k
         case "period":period=index
         case "sales":sales=index==1
-        case "language","area":core.perform(k,value:index)
+        case "language":AccountService.language(&market,core.english ? 1:0)
+        case "area":core.perform(k,value:index)
         default:
             if (k=="undo" || k=="close") && !InvoiceService.withdraw(&market){return}
             if k=="collect",let r=core.selected,InvoiceService.canReopen(market,r),r.collected==nil {market.recordPickup(r)}
@@ -441,6 +465,7 @@ private struct Screen: Codable {
             let jobs=ChatService.nearby(market,filter:filters)
             if jobs.isEmpty{note("No nearby Asks. Increase the distance or change the category.")}
             for (i,job) in jobs.enumerated(){
+                b.append(portrait(job.buyer))
                 card(job.title,job.description+"\n"+core.times[job.due]+" · "+ChatService.age(job.posted))
                 if !job.photos.isEmpty{b.append(Block("photos","","","",job.photos.map{$0.file}))}
                 button(job.room==nil ? "Respond":"Open chat","respond",i)
@@ -475,11 +500,11 @@ private struct Screen: Codable {
         case "chat":
             if let room=ChatService.room(market,thread){
                 hero(room.name,room.subtitle)
-                card(price(room.quote.total),room.quote.info)
+                card(room.quote.total==0 ? "Awaiting offer":price(room.quote.total),room.quote.info)
                 if market.trades.contains(where:{$0.thread==thread && ($0.placed != nil || $0.buyer==market.current)}){button("View order","chatOrder")}
                 else {button("View Ask","chatAsk",link:true)}
                 if room.pending && !room.blocked {
-                    if room.buying {button("Accept offer","acceptOffer")}
+                    if room.buying {if room.quote.total>0{button("Accept offer","acceptOffer")}}
                     else {field("New price · BIF","offer");button("Send offer","newPrice",link:true)}
                 }
                 for (i,message) in room.messages.enumerated(){
@@ -503,6 +528,7 @@ private struct Screen: Codable {
             choice("","authMode",["Sign In","Sign Up"],page=="signin" ? 0:1)
             field(page=="signin" ? "Email or phone":"Phone number","login");field("Password","secret")
             button(page=="signin" ? "Sign In":"Sign Up","auth")
+            if page=="signin"{button("Forgot password?","resetPhone",link:true)}
             button("Sign in with Google","social",link:true);button("Sign in with Apple","social",link:true)
             note("Local demo · Use test credentials only")
         case "otp":
@@ -514,7 +540,7 @@ private struct Screen: Codable {
             row("Favorites","Saved and bookmarked shops","favorites")
             row("Chats","Messages and price offers","chats")
             row("Notifications",market.me.notifications ? "Activity enabled":"Off","alerts")
-            row("Settings","Language and pickup area","settings")
+            row("Settings","Account, security and preferences","settings")
             row("History & invoices","View purchases and download PDFs","historyBills")
             row("Reports","Spending, sales and taxes","reports")
             button("Sign Out","logout",link:true)
@@ -525,29 +551,11 @@ private struct Screen: Codable {
                 button("Enable device notifications","enablePush",link:true)
                 for n in NotificationService.inbox(market){b.append(Block("row",n.message,n.detail,"noticeOrder",[n.id]))}
                 if market.purchases.isEmpty && core.orders.isEmpty {note("No activity yet. Start an Ask to see updates here.")}
-                for (i,r) in core.orders.enumerated() where r.orderOnly != true {row(r.label,"\(r.quotes.count) quotes","noticeAsk",i)}
-                for (i,r) in market.purchases.enumerated(){row(r.issued ? "Invoice ready":"Purchase",r.item,"noticePurchase",i)}
+                for (i,r) in core.orders.enumerated() where market.me.account.alerts[2] && r.orderOnly != true {row(r.label,"\(r.quotes.count) quotes","noticeAsk",i)}
+                for (i,r) in market.purchases.enumerated() where market.me.account.alerts[3]{row(r.issued ? "Invoice ready":"Purchase",r.item,"noticePurchase",i)}
             }
-        case "settings":
-            hero("Settings","Saved on this device")
-            row("Request language",core.english ? "English":"Français","language")
-            choice("Pickup area","area",core.zones,core.area)
-            toggle("In-app notifications","notifications",market.me.notifications)
-        case "profile":
-            hero(core.tabs[3],market.me.identity)
-            if let avatar=market.shop.avatar {b.append(Block("photos","","","removePhoto",[avatar.file]))}
-            else {b.append(Block("tools","","","listing"))}
-            field("Shop or provider name","name");choice("Shop area","shopArea",core.zones,core.zones.firstIndex(of:market.shop.area) ?? 0)
-            calendar(market.shop)
-            note("Tap a weekday to change your regular schedule.")
-            b.append(Block("week","","","weekday",market.shop.days.map{String($0)}))
-            person()
-            field("Phone for documents","phone");field("Business address","addressLine");field("Tax identification number (TIN)","tin")
-            toggle("VAT registered","vat",profileVat)
-            choice("Document language","billDefault",["English","Français"],profileFrench ? 1:0)
-            field("Notes and terms","terms")
-            note("Receipts are the default. Tax invoices require VAT registration and a TIN.")
-            button("Save profile","saveProfile")
+        case "settings","profile","shops","shopProfile","phoneNumber","phoneCode","emailEdit","changePassword","resetPhone","resetCode","help","reportIssue","termsPage","privacyPage","deleteWarning","blockers","deleteFinal","grace":
+            b=profileBlocks()
         case "shop":
             hero("Shop",buyer ? "Discover services and goods":market.shop.name)
             choice("","role",["Shop owner","Buyer"],buyer ? 1:0)
@@ -578,7 +586,7 @@ private struct Screen: Codable {
                 for pair in matches{
                     guard let i=market.visible.firstIndex(where:{$0.1.id==pair.1.id}) else{continue}
                     let (seller,item)=pair
-                    row(item.name,market.members[seller].profile.name+" · "+market.reputation(seller)+" · "+(item.bookable ? item.priceLabel(priceFilter):"Unavailable"),"details",i)
+                    row(item.name,ShopService.get(market,seller,item.walletShop ?? WalletService.primary)["name"]+" · "+market.reputation(seller)+" · "+(item.bookable ? item.priceLabel(priceFilter):"Unavailable"),"details",i)
                 }
             }else{
                 button("Add listing","add")
@@ -587,7 +595,7 @@ private struct Screen: Codable {
                     b.append(Block("manage",item.enabled ? "Disable":"Enable","","",[],i))
                 }
                 row("Shop reviews",market.reputation(market.current),"reviews",market.current)
-                row("Profile & calendar","Set working days","profile")
+                row("Shop Profile","Manage your shops and calendars","shops")
                 row("Sales & taxes","Reports","reports")
                 row("Nearby Asks","Respond to other buyers","nearby")
                 calendar(market.shop)
@@ -620,7 +628,7 @@ private struct Screen: Codable {
             toggle("Available","availability",listing.available);toggle("Listing enabled","publish",listing.enabled)
             button("Save listing","saveListing")
         case "details":
-            let (seller,item)=market.visible[selected],provider=market.members[seller].profile
+            let (seller,item)=market.visible[selected],provider=ShopService.provider(market,seller,item.walletShop ?? WalletService.primary)
             hero(item.name,provider.name+" · "+provider.area)
             saves(seller)
             row("Shop reviews",market.reputation(seller),"reviews",seller)
@@ -667,13 +675,19 @@ private struct Screen: Codable {
                 saves(id);button("Ask again","again",id)
             }
         case "reviews":
-            let stats=market.stars(reviewedShop),provider=market.members[reviewedShop].profile
+            let stats=market.stars(reviewedShop),provider=ShopService.provider(market,reviewedShop,publicKey)
+            let d=ShopService.get(market,reviewedShop,publicKey)
+            b.append(header(d.banner,d.logo,String(provider.name.prefix(1))))
             hero(provider.name,market.reputation(reviewedShop))
+            if reviewedShop != market.current && ShopService.open(market,reviewedShop,publicKey){
+                button("Ask this shop","again",reviewedShop);button("Chat","shopChat",reviewedShop,link:true)
+            }
             for i in (1...5).reversed(){note("\(i) ★   ·   \(stats.buckets[i-1])")}
             if stats.count==0 {note("No ratings yet. Reviews appear after a completed purchase.")}
             saves(reviewedShop)
             for (i,r) in market.records.enumerated() where r.seller==reviewedShop {
                 guard let review=r.review else{continue}
+                b.append(portrait(r.buyer))
                 card("Shop \(review.shop) ★ · Service \(review.service) ★","Verified · "+Days.text(review.written)+"\n"+review.text)
                 if let p=review.photo{b.append(Block("photos","","","",[p.file]))}
                 if let reply=review.reply{card("Owner",reply)}
@@ -683,7 +697,11 @@ private struct Screen: Codable {
                     else {button("Report fake review","flagFake",i,link:true);button("Report abuse","flagAbuse",i,link:true)}
                 }
             }
+            card("About this shop",ShopService.summary(market,reviewedShop,publicKey).joined(separator:"\n"))
             calendar(provider,reviewedShop)
+            for (i,pair) in market.visible.enumerated() where pair.0==reviewedShop && (pair.1.walletShop ?? WalletService.primary)==publicKey {
+                row(pair.1.name,pair.1.summary,"details",i)
+            }
         case "reports":
             let r=market.report(period,sales:sales)
             hero("Reports",r.label)
@@ -705,6 +723,7 @@ private struct Screen: Codable {
             b.append(Block("disabled","Download · Coming Soon"))
         default:break
         }
+        if !feedback.isEmpty {b.insert(Block("note",feedback),at:0)}
         if !error.isEmpty {b.insert(Block("error",error),at: min(b.count,1))}
         return b
     }
@@ -725,6 +744,7 @@ private struct Display: Encodable {
     let dueAmount:Int
     let session:String
     let storage:String
+    let theme:Int,policy:[Int],prompt:String,discard:[String],replyAlerts:Bool
 }
 
 @_cdecl("hafi")
@@ -732,7 +752,7 @@ public func hafi(_ state: UnsafePointer<CChar>, _ action: UnsafePointer<CChar>, 
     let data=Data(String(cString:state).utf8), key=String(cString:action)
     let dec=JSONDecoder(), enc=JSONEncoder()
     var ui:Screen
-    var notices=0,viewer = -1
+    var notices=0,viewer = -1,discard=[String]()
     if key=="start" {
         if data.isEmpty {ui=Screen(market:Market())}
         else if let saved=try? dec.decode(Market.self,from:data){ui=Screen(market:saved)}
@@ -746,14 +766,24 @@ public func hafi(_ state: UnsafePointer<CChar>, _ action: UnsafePointer<CChar>, 
         if ui.signed {viewer=ui.market.current}
         OrderService.reconcile(&ui.market)
         let input=(try? dec.decode([String:String].self,from:Data(String(cString:field).utf8))) ?? [:]
-        ui.navigate(key,Int(number),input)
+        if ["saveShop","profileImage","removeImage","removePhoto","attached"].contains(key) && ["profile","shopProfile"].contains(ui.page) {
+            let previous=MediaService.files(ui.market)
+            ui.navigate(key,Int(number),input)
+            discard=Array(previous.subtracting(MediaService.files(ui.market)))
+        }else{ui.navigate(key,Int(number),input)}
+    }
+    discard+=AccountService.purge(&ui.market)
+    if ui.signed || ui.page=="grace" {
+        if ui.market.me.erased==true {ui=Screen(market:ui.market)}
+        else if !ui.market.me.active {ui=Screen(market:ui.market);ui.page="grace"}
     }
     guard let session=try? enc.encode(ui),let store=try? enc.encode(ui.market) else{return nil}
     let alerts=ui.signed && viewer==ui.market.current && ui.market.me.notifications ? ui.market.orderNotices.prefix(max(0,ui.market.orderNotices.count-notices)).filter{$0.user==viewer}:[]
     let model=Display(restoreOffset:ui.restoreOffset,progress:ui.page=="orders" && ui.flow.page=="processing",orderPage:ui.page=="orders" ? ui.flow.page:"",alerts:alerts,unread:ui.signed ? ChatService.unread(ui.market):0,state:ui.core,tabs:ui.core.tabs,
         initials:ui.signed ? ui.market.me.initials:"",
         avatar:ui.signed ? (ui.market.shop.avatar?.file ?? ""):"",
-        tab:ui.tab,blocks:ui.blocks,message:ui.core.message,signed:ui.signed,back:ui.back,route:ui.page,invoice:ui.pdf,dueAmount:ui.bill?.amount ?? 0,session:String(decoding:session,as:UTF8.self),storage:String(decoding:store,as:UTF8.self))
+        tab:ui.tab,blocks:ui.blocks,message:ui.core.message,signed:ui.signed,back:ui.back,route:ui.page,invoice:ui.pdf,dueAmount:ui.bill?.amount ?? 0,session:String(decoding:session,as:UTF8.self),storage:String(decoding:store,as:UTF8.self),
+        theme:ui.market.me.account.theme,policy:[ProfileConfig.minimumPassword,ProfileConfig.minimumLetters,ProfileConfig.minimumNumbers,ProfileConfig.requireDifferentPassword ? 1:0],prompt:ProfileConfig.deletionPrompt,discard:discard,replyAlerts:ui.market.me.account.alerts[2])
     guard let bytes=try? enc.encode(model) else{return nil}
     return strdup(String(decoding:bytes,as:UTF8.self))
 }
@@ -1012,6 +1042,228 @@ private extension Screen {
         if let rate=d.value {b.append(Block("card",rate.display(),rate.detail))}
         b.append(Block("button","Save duration","","saveRate"))
         if listing.rates?.contains(where:{$0.id==d.id})==true {b.append(Block("link","Remove duration","","rateRemove"))}
+        return b
+    }
+}
+
+private extension Screen {
+    mutating func securityAction(_ key:String,_ f:[String:String]){
+        error=""
+        let proof=f["authProof"] ?? "",otp=f["otp"] ?? ""
+        switch key {
+        case "secureSave":
+            let next=f["nextProof"] ?? "",confirm=f["matchProof"] ?? "",valid=f["valid"]=="1"
+            if page=="resetCode" {
+                error=AccountService.reset(&market,phone:pendingNumber,otp:otp,new:next,confirm:confirm,valid:valid) ?? ""
+            }else if page=="changePassword"{
+                error=AccountService.change(&market,current:proof,new:next,confirm:confirm,valid:valid) ?? ""
+            }else{return}
+            if error.isEmpty {
+                if resetOutside {self=Screen(market:market)}else{page="settings";trail.removeAll{$0.page != "more"}}
+                feedback="Password changed · Other devices signed out (simulation)"
+            }
+        case "phoneVerify" where page=="phoneCode":
+            error=AccountService.setPhone(&market,pendingNumber,otp:otp) ?? ""
+            if error.isEmpty {_=restorePrevious();_=restorePrevious();feedback="Phone verified and updated."}
+        case "deleteNow" where page=="deleteFinal":
+            let reason=reasonIndex==4 ? f["other"] ?? "":ProfileConfig.reasons[reasonIndex]
+            error=AccountService.deactivate(&market,word:f["word"] ?? "",proof:proof,otp:"",reason:reason) ?? ""
+        case "saveShop" where page=="shopProfile":
+            if let name=f["holder"]{draft["holder"]=name}
+            var d=shopEdit
+            if let name=f["holder"] {d.holder=name.trimmingCharacters(in:.whitespacesAndNewlines)}
+            error=ShopService.save(&market,key:branch,details:d,number:f["destinationNumber"] ?? "",proof:proof) ?? ""
+            if error.isEmpty {
+                draft=[:];shopEdit=ShopService.get(market,market.current,branch)
+                feedback="Shop profile saved."
+            }
+        default:break
+        }
+    }
+    mutating func profileAction(_ k:String,_ index:Int,_ input:[String:String])->Bool {
+        if k.hasPrefix("toggle.") {
+            let parts=k.split(separator:".")
+            if parts.count==3,let i=Int(parts[2]) {
+                if parts[1]=="notification"{market.me.account.alerts[i].toggle()}
+                else {shopEdit.toggle(String(parts[1]),i)}
+            }
+            return true
+        }
+        switch k {
+        case "allOut":market.me.account.sessionGeneration+=1;self=Screen(market:market)
+        case "prefLanguage":AccountService.language(&market,index)
+        case "theme":market.me.account.theme=index
+        case "reasonIndex":reasonIndex=index
+        case "cancelDelete":
+            while page != "settings" && restorePrevious() {}
+            page="settings"
+        case "emailSave":
+            if let issue=AccountService.setEmail(&market,draft["newEmail"] ?? ""){error=issue}
+            else{_=restorePrevious();feedback="Email updated."}
+        case "resetPhone":
+            resetOutside=page=="signin";page=k;draft=["newNumber":resetOutside ? "":market.me.account.phone]
+        case "phoneCode","resetCode":
+            pendingNumber=Market.identity(draft["newNumber"] ?? "")
+            guard Market.phoneOK(pendingNumber) else{error="Enter a valid phone number.";return true}
+            if k=="resetCode" {
+                guard let id=AccountService.lookup(market,pendingNumber),market.members[id].account.verified,
+                      resetOutside || id==market.current else{error="Use your verified phone number.";return true}
+            }
+            page=k;draft=[:]
+        case "helpSave":
+            guard let value=draft["support"],!value.isEmpty else{error="Enter a message.";return true}
+            market.me.account.reports.append(page+" · "+value)
+            _=restorePrevious();feedback="Saved locally. Support delivery is coming soon."
+        case "shops","phoneNumber","emailEdit","changePassword","help","reportIssue","termsPage","privacyPage","deleteWarning","blockers","deleteFinal":
+            if k=="deleteFinal" && !AccountService.blockers(market).isEmpty {return true}
+            page=k;draft=k=="emailEdit" ? ["newEmail":market.me.account.email]:[:];reasonIndex=0
+        case "shopProfile":
+            branch=WalletService.shops(market)[index].id
+            shopEdit=ShopService.get(market,market.current,branch)
+            page=k;draft=[:];month=Days.start(Days.today)
+        case "shopStatus":shopEdit.status=index
+        case "shopNetwork":shopEdit.network=index
+        case "invoiceLanguage":shopEdit.billing.french=index==1
+        case "shopChat":
+            guard let id=ShopService.chat(&market,index,publicKey) else{error="Chat unavailable.";return true}
+            thread=id;chatOrigin=page;page="chat";draft=[:];ChatService.markRead(&market,id)
+        case "weekday" where page=="shopProfile":shopEdit.toggle("days",index)
+        case "profileImage","removeImage":
+            let value=k=="removeImage" ? nil:attachment(input)
+            if page=="shopProfile" {if index==1{shopEdit.banner=value}else{shopEdit.logo=value}}
+            if page=="profile" {MediaService.set(&market,index==1 ? "banner":"picture",value)}
+        default:return false
+        }
+        return true
+    }
+    func header(_ banner:Attachment?,_ photo:Attachment?,_ initials:String)->Block {
+        Block("profileHeader",initials,"","",[banner?.file ?? "",photo?.file ?? ""])
+    }
+    func portrait(_ id:Int)->Block {
+        guard market.members.indices.contains(id) else{return Block("note","Verified purchase")}
+        let u=market.members[id]
+        return Block("portrait",u.first,u.initials,"",[u.profile.avatar?.file ?? ""])
+    }
+    func profileBlocks()->[Block] {
+        let a=market.me.account,d=shopEdit
+        var b=[Block]()
+        func hero(_ name:String,_ sub:String=""){b.append(Block("hero",name,sub))}
+        func section(_ title:String){b.append(Block("section",title))}
+        func note(_ value:String){b.append(Block("note",value))}
+        func field(_ label:String,_ key:String,_ kind:String="field"){b.append(Block(kind,label,draft[key] ?? "",key))}
+        func row(_ name:String,_ key:String,_ sub:String="",_ i:Int=0){b.append(Block("row",name,sub,key,[],i))}
+        func action(_ name:String,_ key:String,_ kind:String="button"){b.append(Block(kind,name,"",key))}
+        func menu(_ name:String,_ key:String,_ list:[String],_ i:Int){b.append(Block("period",name,list[i],key,list,i))}
+        func toggle(_ name:String,_ key:String,_ on:Bool){b.append(Block("switch",name,"",key,[],on ? 1:0))}
+        func shops(){
+            for (i,branch) in WalletService.shops(market).enumerated(){
+                row(branch.name,"shopProfile",ShopService.get(market,market.current,branch.id).completeness,i)
+            }
+        }
+        func schedule(_ days:[Int]){
+            let busy=market.blockedHours(market.current)
+            let states=(month..<Days.start(month,1)).map{String(BookingCalendar.dayState($0,busy))}
+            b.append(Block("calendar",Days.text(month,monthOnly:true),String(states.count),"month",days.map{String($0)}+["busy:"+states.joined()],Days.weekday(month)))
+            note("Tap weekdays to change your regular schedule.")
+            b.append(Block("week","","","weekday",days.map{String($0)}))
+        }
+        func media(_ title:String,_ picture:Attachment?,_ banner:Attachment?){
+            b.append(Block("media",title,"","",[],picture==nil ? 0:1))
+            b.append(Block("media","Banner","","",[],banner==nil ? 2:3))
+        }
+        switch page {
+        case "settings":
+            hero("Settings","Saved on this device")
+            section("Account");row("Edit profile","profile",market.me.fullName);row("Phone number","phoneNumber",a.phone);row("Email","emailEdit",a.email.isEmpty ? "Optional":a.email)
+            section("Security");row("Change password","changePassword");row("Sign out of all devices","allOut","Other sessions are simulated")
+            section("Preferences");menu("Language","prefLanguage",ProfileConfig.languages,a.language);menu("Theme","theme",ProfileConfig.themes,a.theme)
+            menu("Pickup area","area",core.zones,core.area)
+            section("Notifications");toggle("In-app notifications","notifications",market.me.notifications)
+            for (i,name) in ProfileConfig.notifications.enumerated(){toggle(name,"toggle.notification."+String(i),a.alerts[i])}
+            section("Privacy")
+            for title in ProfileConfig.permissions {b.append(Block("permission",title))}
+            section("Support");row("Help / Contact support","help");row("Report a problem","reportIssue")
+            section("Legal");row("Terms of Service","termsPage");row("Privacy Policy","privacyPage")
+            section("About");b.append(Block("version","App version"))
+            section("Danger zone");action("Delete account","deleteWarning","danger")
+        case "profile":
+            b.append(header(a.banner,market.shop.avatar,market.me.initials))
+            b.append(Block("card",market.me.fullName,a.area+" · Member since "+Days.text(a.joined)+(a.verified ? "\n✓ Phone verified":"")))
+            media("Profile picture",market.shop.avatar,a.banner)
+            field("First name","first");field("Middle name","middle");field("Last name","last");field("Neighbourhood","neighbourhood")
+            action("Save profile","saveProfile")
+            section("My shops");shops();section("Main shop availability");schedule(market.shop.days)
+        case "shops":hero("Shop Profile","Choose a shop to manage");shops()
+        case "shopProfile":
+            section("Shop Profile")
+            b.append(header(d.banner,d.logo,String(d["name"].prefix(1))))
+            b.append(Block("card",d["name"],d.completeness))
+            media("Shop logo",d.logo,d.banner)
+            row("Public shop page","reviews","Last saved version",market.current)
+            for (i,items) in ShopDetails.fields.enumerated(){
+                section(ShopDetails.sections[i])
+                if i==0 {note("Shop code · "+ShopService.code(market,market.current,branch))}
+                if i==2 {schedule(d.days)}
+                if i==3 {toggle("Registered business","toggle.business.0",d.business)}
+                for (key,label) in items {b.append(Block("field",label,d.field(key),"s."+key))}
+                if i==0 {
+                    section("Languages spoken")
+                    for (n,title) in ProfileConfig.languages.enumerated(){toggle(title,"toggle.lang."+String(n),d.languages.contains(n))}
+                }
+                if i==2 {
+                    for (n,method) in Delivery.allCases.prefix(3).enumerated(){toggle(method.rawValue,"toggle.delivery."+String(n),d.delivery.contains(method))}
+                }
+            }
+            toggle("VAT registered","toggle.vat.0",d.billing.vat)
+            toggle("Withholding tax applicable","toggle.withholding.0",d.withholding)
+            menu("Document language","invoiceLanguage",["English","Français"],d.billing.french ? 1:0)
+            section(ShopDetails.sections[4]);note(d.payout+" · "+d.holder)
+            note("Bank payouts coming soon. Use "+market.me.fullName+" or the business name.")
+            menu("Mobile money","shopNetwork",ShopService.networks,d.network)
+            b.append(Block("field","Account holder",draft["holder"] ?? d.holder,"holder"))
+            field("New payout number (optional)","destinationNumber","privateField")
+            if !d.lastFour.isEmpty {field("Password for payout changes","currentSecret","privateField")}
+            section(ShopDetails.sections[5]);note(d.badges(a));menu("Shop status","shopStatus",ShopService.statuses,d.status)
+            note("Save incomplete shops as temporarily closed.")
+            action("Save shop profile","saveShop")
+            section(ShopDetails.sections[6]);if d.audit.isEmpty{note("No changes yet.")};for entry in d.audit{note(entry)}
+        case "phoneNumber","resetPhone":
+            hero(page=="phoneNumber" ? "Phone number":"Forgot password?")
+            field(page=="phoneNumber" ? "New phone number":"Verified phone number","newNumber")
+            action("Send code",page=="phoneNumber" ? "phoneCode":"resetCode")
+        case "phoneCode":hero("Confirm "+pendingNumber,"Demo code · "+Market.otp);field("Verification code","otp");action("Confirm","phoneVerify")
+        case "emailEdit":hero("Email");field("Email (optional)","newEmail");action("Save email","emailSave")
+        case "changePassword","resetCode":
+            if page=="resetCode" {hero("Reset password",pendingNumber+" · Demo code "+Market.otp);field("Verification code","otp")}
+            else{hero("Change password");field("Current password","currentSecret","privateField");action("Forgot password?","resetPhone","link")}
+            field("New password","nextSecret","privateField");field("Confirm new password","againSecret","privateField")
+            b.append(Block("rules",""));action("Save password","secureSave")
+        case "help","reportIssue":
+            hero(page=="help" ? "Help / Contact support":"Report a problem","For order problems use My Orders. Never share passwords or payment information.")
+            field("Message","support");note("Local demo · No message will be sent.");action("Save support request","helpSave")
+        case "termsPage","privacyPage":hero(page=="termsPage" ? "Terms of Service":"Privacy Policy","Coming soon")
+        case "deleteWarning":
+            b.append(Block("warning","⚠  Delete your Hafi account?"))
+            note("Your profile and shops will be hidden immediately. Your profile, shops, listings, favorites, chats and Asks will be permanently deleted after \(ProfileConfig.graceDays) days. This cannot be undone.")
+            note("Invoices and payment records will be anonymized and retained for the period required by tax law.")
+            action("Cancel","cancelDelete");action("Proceed","blockers","danger")
+        case "blockers":
+            let list=AccountService.blockers(market)
+            hero(list.isEmpty ? "No outstanding activity":"Resolve before continuing")
+            for (name,route) in list{row(name,"orders"+route.capitalized,"Open to resolve")}
+            if list.isEmpty {action("Continue","deleteFinal")}
+            action("Cancel","cancelDelete","link")
+        case "deleteFinal":
+            hero("Confirm deletion")
+            menu("Reason (optional)","reasonIndex",ProfileConfig.reasons,reasonIndex)
+            if reasonIndex==4 {field("Other reason","other")}
+            field("Type DELETE","word");field("Current password","currentSecret","privateField")
+            action("Cancel","cancelDelete");action("Delete account","deleteNow","danger")
+        case "grace":
+            hero("Account deactivated","Your shops are hidden. Permanent deletion is scheduled for "+Days.text(a.deleteOn ?? Days.today)+".")
+            action("Restore my account","restore");action("Sign Out","logout","link")
+        default:break
+        }
         return b
     }
 }

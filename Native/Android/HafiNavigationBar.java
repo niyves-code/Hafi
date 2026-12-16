@@ -72,7 +72,7 @@ final class HafiNavigationBar extends LinearLayout {
     private int dp(float value) { return Math.round(value*getResources().getDisplayMetrics().density); }
 
     void applyTheme() {
-        colors=new Colors(night(getContext()));
+        colors=new Colors(((MainActivity)getContext()).darkMode());
         setBackgroundColor(colors.surface);
         for (Tab tab:tabs) {
             GradientDrawable mask=new GradientDrawable();
@@ -95,9 +95,7 @@ final class HafiNavigationBar extends LinearLayout {
         photoFile=file;
         photo=null;
         if(file.isEmpty() || file.contains("/"))return;
-        BitmapFactory.Options options=new BitmapFactory.Options();
-        options.inSampleSize=4;
-        photo=BitmapFactory.decodeFile(getContext().getFileStreamPath(file).getPath(),options);
+        photo=MediaService.read(getContext(),file,4);
         if(photo!=null){
             int size=Math.min(photo.getWidth(),photo.getHeight());
             int left=(photo.getWidth()-size)/2,top=(photo.getHeight()-size)/2;
