@@ -1,6 +1,106 @@
 import XCTest
 
 final class NavigationTests: XCTestCase {
+    // Verify actual reachability, not just presence in the accessibility tree.
+    @MainActor private func reach(_ target:XCUIElement,in app:XCUIApplication,limit:Int=9,sheet:Bool=false,file:StaticString=#filePath,line:UInt=#line){
+        let tabs=app.tabBars.firstMatch
+        // A modal covers the root tab bar, which can remain in the accessibility tree.
+        let bottom=(!sheet && tabs.exists) ? tabs.frame.minY:app.frame.maxY
+        for _ in 0..<limit {
+            if target.exists {
+                if target.isHittable && target.frame.maxY<=bottom && target.frame.minY>=0 {return}
+                if target.frame.minY<0 {app.swipeDown(velocity:.slow);continue}
+                if target.frame.minY<=bottom {
+                    let from=app.coordinate(withNormalizedOffset:CGVector(dx:0.55,dy:0.68))
+                    let to=app.coordinate(withNormalizedOffset:CGVector(dx:0.55,dy:0.42))
+                    from.press(forDuration:0.1,thenDragTo:to,withVelocity:.slow,thenHoldForDuration:0.15)
+                    continue
+                }
+            }
+            app.swipeUp(velocity:.fast)
+        }
+        XCTFail("Could not fully reveal \(target)",file:file,line:line)
+    }
+
+    @MainActor func testAccessAndReturn() {
+        let app=XCUIApplication()
+        app.launchArguments=["-HafiUITest","-HafiSeedTest"]
+        app.launch()
+        let tabs=app.tabBars.firstMatch.buttons
+        XCTAssertTrue(tabs["Ask"].waitForExistence(timeout:10))
+        let send=app.buttons["Send Ask"].firstMatch
+        reach(send,in:app)
+        XCTAssertLessThanOrEqual(send.frame.maxY,app.tabBars.firstMatch.frame.minY)
+        tabs["More"].tap()
+        let alerts=app.buttons["Notifications"].firstMatch
+        reach(alerts,in:app);alerts.tap()
+        let order=app.buttons["noticeOrder"].firstMatch
+        XCTAssertTrue(order.waitForExistence(timeout:4))
+        reach(order,in:app);order.tap()
+        XCTAssertTrue(app.navigationBars["Order details"].waitForExistence(timeout:5))
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Notifications"].waitForExistence(timeout:4))
+        app.navigationBars.buttons.firstMatch.tap()
+        let logout=app.buttons["Sign Out"].firstMatch
+        reach(logout,in:app)
+        XCTAssertLessThanOrEqual(logout.frame.maxY,app.tabBars.firstMatch.frame.minY)
+        tabs["Shop"].tap()
+        app.segmentedControls.buttons["Buyer"].tap()
+        let field=app.textFields["Search shops or services"].firstMatch
+        reach(field,in:app);field.tap();field.typeText("unmatchedservice\n")
+        let reset=app.buttons["Reset search"].firstMatch
+        reach(reset,in:app);reset.tap()
+        XCTAssertFalse(reset.exists)
+    }
+
+    @MainActor func testLargeTextAccess() {
+        let app=XCUIApplication()
+        app.launchArguments=["-HafiUITest","-HafiSeedTest","-UIPreferredContentSizeCategoryName","UICTContentSizeCategoryAccessibilityXL"]
+        app.launch()
+        let tabs=app.tabBars.firstMatch.buttons
+        XCTAssertTrue(tabs["More"].waitForExistence(timeout:10))
+        reach(app.buttons["Send Ask"].firstMatch,in:app)
+        tabs["More"].tap()
+        let reports=app.buttons["Reports"].firstMatch
+        reach(reports,in:app);reports.tap()
+        let end=app.buttons.containing(NSPredicate(format:"label CONTAINS 'Download'")).firstMatch
+        reach(end,in:app,limit:18)
+        XCTAssertLessThanOrEqual(end.frame.maxY,app.tabBars.firstMatch.frame.minY)
+        let shot=XCTAttachment(screenshot:app.screenshot())
+        shot.name="LargeTextReport";shot.lifetime = .keepAlways;add(shot)
+        app.navigationBars.buttons.firstMatch.tap()
+        reach(app.buttons["Sign Out"].firstMatch,in:app)
+    }
+
+    @MainActor func testAuthAndMenuAccess() {
+        let app=XCUIApplication()
+        app.launchArguments=["-HafiUITest"]
+        app.launch()
+        XCTAssertTrue(app.buttons["loginAccount"].waitForExistence(timeout:10))
+        for label in ["Sign in with Google","Sign in with Apple"] {
+            let button=app.buttons[label].firstMatch
+            reach(button,in:app);button.tap()
+            XCTAssertTrue(app.alerts["Coming soon"].waitForExistence(timeout:4))
+            app.alerts.buttons["OK"].tap()
+        }
+        app.launchArguments=["-HafiUITest","-HafiSeedTest"]
+        app.launch()
+        let more=app.tabBars.firstMatch.buttons["More"]
+        XCTAssertTrue(more.waitForExistence(timeout:10));more.tap()
+        let profile=app.buttons.containing(NSPredicate(format:"label CONTAINS 'Profile'")).firstMatch
+        reach(profile,in:app);profile.tap()
+        XCTAssertTrue(app.navigationBars["Profile"].waitForExistence(timeout:5))
+        reach(app.switches["Sunday"].firstMatch,in:app)
+        let edge=app.coordinate(withNormalizedOffset:CGVector(dx:0.005,dy:0.5))
+        edge.press(forDuration:0.05,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.91,dy:0.5)))
+        let settings=app.buttons["Settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout:5))
+        reach(settings,in:app);settings.tap()
+        XCTAssertTrue(app.switches["In-app notifications"].firstMatch.waitForExistence(timeout:5))
+        app.navigationBars.buttons.firstMatch.tap()
+        reach(app.buttons["Sign Out"].firstMatch,in:app)
+    }
+
     @MainActor func testNativeTabsAndPickup() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-HafiUITest"]
@@ -113,8 +213,11 @@ final class NavigationTests: XCTestCase {
         app.buttons["Send"].tap()
         app.buttons["Done"].firstMatch.tap()
         app.buttons["Accept"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Continue to payment"].waitForExistence(timeout:5))
+        let payment=app.buttons["Continue to payment"].firstMatch
+        reach(payment,in:app,sheet:true)
         capture("OfferCheckout")
+        payment.tap()
+        XCTAssertTrue(app.buttons["Approve payment"].waitForExistence(timeout:5))
         app.buttons["Done"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Continue checkout"].waitForExistence(timeout:4))
         app.navigationBars.buttons.firstMatch.tap()
@@ -226,6 +329,32 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.textFields["Message"].waitForExistence(timeout:5))
         let problem=XCTAttachment(screenshot:app.screenshot())
         problem.name="InvoiceChat";problem.lifetime = .keepAlways;add(problem)
+    }
+
+    @MainActor func testReturnAccess() {
+        let app=XCUIApplication()
+        app.launchArguments=["-HafiUITest","-HafiSeedTest"]
+        app.launch()
+        let shop=app.tabBars.buttons["Shop"].firstMatch
+        XCTAssertTrue(shop.waitForExistence(timeout:10));shop.tap()
+        app.segmentedControls.buttons["Buyer"].tap()
+        app.buttons["My Orders"].firstMatch.tap()
+        let dispute=app.buttons.containing(NSPredicate(format:"label CONTAINS 'Disputed'")).firstMatch
+        reach(dispute,in:app,sheet:true);dispute.tap()
+        XCTAssertTrue(app.staticTexts["Under review by Hafi support"].waitForExistence(timeout:5))
+        app.navigationBars.buttons["Back"].firstMatch.tap()
+        app.segmentedControls.buttons["Cancelled"].tap()
+        XCTAssertTrue(app.buttons.containing(NSPredicate(format:"label CONTAINS 'Refunded'")).firstMatch.waitForExistence(timeout:4))
+        app.segmentedControls.buttons["Completed"].tap()
+        app.buttons.containing(NSPredicate(format:"label CONTAINS 'Rice'")).firstMatch.tap()
+        let refund=app.buttons["Request return / refund"].firstMatch
+        reach(refund,in:app,sheet:true);refund.tap()
+        let reason=app.textFields["Reason"].firstMatch
+        XCTAssertTrue(reason.waitForExistence(timeout:5));reason.tap()
+        reason.typeText("Item damaged on delivery")
+        reach(app.buttons["Submit"].firstMatch,in:app,sheet:true)
+        app.navigationBars.buttons["Back"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Order details"].waitForExistence(timeout:5))
     }
 
     @MainActor func testOrders() throws {
