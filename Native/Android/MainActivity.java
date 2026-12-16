@@ -60,8 +60,6 @@ public final class MainActivity extends Activity {
     }
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
-        getWindow().setStatusBarColor(PAPER); getWindow().setNavigationBarColor(WHITE);
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         pendingLink=getIntent().getDataString();pendingNotice=getIntent().getStringExtra("notice");
         splash();
     }
@@ -84,6 +82,7 @@ public final class MainActivity extends Activity {
         TextView title=txt("hafi",51,WHITE,true);title.setAlpha(0);title.setTranslationY(-dp(20));
         wrap.addView(title);title.animate().alpha(1).translationY(-dp(46)).setStartDelay(300).setDuration(520).start();
         setContentView(wrap);
+        configureWindow(false);
         wrap.postDelayed(()->{if(!isFinishing()&&!isDestroyed())act("start",0);},1700);
     }
     @Override public void onBackPressed(){
@@ -531,8 +530,18 @@ public final class MainActivity extends Activity {
             ImageView icon=new ImageView(this);icon.setImageResource(android.R.drawable.sym_action_chat);icon.setColorFilter(GREEN);
             chats.addView(icon,dp(25),dp(25));
             int n=view.optInt("unread");
-            if(n>0)chats.addView(pill(String.valueOf(n),WHITE,0xffb23724,0,21,12),dp(25),dp(23));
-            bind(chats,"chats",0);chats.setContentDescription("Chats, "+n+" unread");head.addView(chats);
+            if(n>0){
+                HafiNavigationBar.Colors palette=new HafiNavigationBar.Colors(false);
+                TextView badge=pill(HafiNavigationBar.count(n),palette.onBadge,palette.badge,0,21,12);
+                badge.setMinWidth(dp(22));
+                chats.addView(badge);
+            }
+            chats.setMinimumHeight(dp(48));
+            chats.setMinimumWidth(dp(48));
+            chats.setGravity(Gravity.CENTER);
+            bind(chats,"chats",0);
+            chats.setContentDescription("Chats"+(n>0 ? ", "+n+(en?" unread":" non lus"):""));
+            head.addView(chats);
         }
         boolean compact=getResources().getConfiguration().screenWidthDp<360 || getResources().getConfiguration().fontScale>1.2f;
         TextView demo=txt(en?"DEMO":"DÉMO",11,MUTED,true);pad(demo,12,0);if(!compact)head.addView(demo);
@@ -547,32 +556,87 @@ public final class MainActivity extends Activity {
         JSONArray blocks=view.getJSONArray("blocks");
         for(int j=0;j<blocks.length();j++) render(blocks.getJSONObject(j));
         body.setPadding(dp(18),dp(5),dp(18),dp(18));
-        if(!view.getBoolean("signed")){setContentView(root);return;}
-        LinearLayout nav=row(false);nav.setBackgroundColor(WHITE);pad(nav,6,8);
-        String[] keys={"ask","history","shop","more"};
-        for(int j=0;j<keys.length;j++){
-            boolean active=view.getInt("tab")==j;
-            LinearLayout cell=row(true);cell.setGravity(Gravity.CENTER);
-            cell.setSelected(active);
-            cell.setContentDescription(view.getJSONArray("tabs").getString(j));
-            cell.addView(new Symbol(j,active),dp(60),dp(32));
-            TextView lab=txt(view.getJSONArray("tabs").getString(j),12,active?GREEN:MUTED,true);
-            lab.setSingleLine(true);lab.setAutoSizeTextTypeUniformWithConfiguration(10,12,1,2);
-            lab.setGravity(Gravity.CENTER);add(cell,lab,4);
-            bind(cell,keys[j],0);weight(nav,cell,0);
+        if(!view.getBoolean("signed")){
+            if(shell!=null){
+                shell=null;
+                navigation=null;
+                configureWindow(false);
+            }
+            setContentView(root);
+            return;
         }
-        add(root,nav,0);setContentView(root);
+        if(shell==null){
+            shell=row(true);
+            navigation=new HafiNavigationBar(this,this::selectTab);
+            shell.addView(root,new LinearLayout.LayoutParams(MATCH,0,1));
+            add(shell,navigation,0);
+            configureWindow(true);
+            if(android.os.Build.VERSION.SDK_INT>=30){
+                // The signed-in window owns its insets. Count the IME and system
+                // navigation area only once, including landscape side cutouts.
+                shell.setOnApplyWindowInsetsListener((v,insets)->{
+                    Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+                    int keyboard=insets.getInsets(WindowInsets.Type.ime()).bottom;
+                    v.setPadding(bars.left,bars.top,bars.right,Math.max(bars.bottom,keyboard));
+                    return WindowInsets.CONSUMED;
+                });
+            }
+            setContentView(shell);
+            shell.requestApplyInsets();
+        }else{
+            shell.removeViewAt(0);
+            shell.addView(root,0,new LinearLayout.LayoutParams(MATCH,0,1));
+        }
+        int replies=ReplyBadges.unread(getPreferences(0),state,view.optString("route"));
+        navigation.update(view.getJSONArray("tabs"),view.getInt("tab"),replies,view.optInt("unread"),en);
     }
-    class Symbol extends View {
-        int type;
-        Symbol(int t,boolean active){super(MainActivity.this);type=t;if(active)setBackground(bg(LIME,20,0));}
-        @Override protected void onDraw(Canvas c){
-            Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);p.setColor(GREEN);p.setStrokeWidth(1.7f);p.setStyle(Paint.Style.STROKE);p.setStrokeCap(Paint.Cap.ROUND);
-            c.scale(getWidth()/60f,getHeight()/32f);
-            if(type==0){c.drawCircle(30,16,9,p);c.drawLine(26,16,34,16,p);c.drawLine(30,12,30,20,p);}
-            else if(type==1){c.drawRoundRect(20,8,40,24,3,3,p);for(int y=12;y<=20;y+=4){c.drawPoint(24,y,p);c.drawLine(28,y,36,y,p);}}
-            else if(type==3){p.setStyle(Paint.Style.FILL);for(int x=23;x<=37;x+=7)c.drawCircle(x,16,2,p);}
-            else {c.drawRect(22,15,38,24,p);c.drawRect(29,19,33,24,p);Path path=new Path();path.moveTo(20,15);path.lineTo(23,8);path.lineTo(37,8);path.lineTo(40,15);path.close();c.drawPath(path,p);}
+
+    LinearLayout shell;
+    HafiNavigationBar navigation;
+    private static final String[] TAB_ACTIONS={"ask","history","shop","more"};
+
+    private void selectTab(int index,boolean again){
+        if(view.optBoolean("progress"))return;
+        String route=view.optString("route");
+        boolean tabRoot=route.equals("shop") || route.equals("more") || route.equals("nearby")
+            || (route.equals("core") && state.optString("page").equals(TAB_ACTIONS[index]));
+        if(again && tabRoot){
+            scroll.smoothScrollTo(0,0);
+            return;
+        }
+        // Nested screens still use the existing tab route back to their root.
+        act(TAB_ACTIONS[index],0);
+    }
+
+    private void configureWindow(boolean signed){
+        Window window=getWindow();
+        boolean dark=signed && HafiNavigationBar.night(this);
+        int surface=signed ? new HafiNavigationBar.Colors(dark).surface : WHITE;
+        if(signed)shell.setBackgroundColor(surface);
+        window.setStatusBarColor(PAPER);
+        window.setNavigationBarColor(surface);
+        if(android.os.Build.VERSION.SDK_INT>=30){
+            window.setDecorFitsSystemWindows(!signed);
+            window.setNavigationBarContrastEnforced(false);
+            WindowInsetsController controller=window.getInsetsController();
+            if(controller!=null){
+                int status=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+                int nav=WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(dark ? status : status|nav,status|nav);
+            }
+        }else{
+            // API 28–29 use the platform's fitted decor and adjustResize.
+            window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR |
+                (dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));
+        }
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration config){
+        super.onConfigurationChanged(config);
+        if(navigation!=null){
+            navigation.applyTheme();
+            configureWindow(true);
+            shell.requestApplyInsets();
         }
     }
     void render(JSONObject b) throws JSONException {
