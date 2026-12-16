@@ -55,6 +55,7 @@ struct ProfileEditor:View {
                     ForEach(market.desk.zones,id:\.self){Text($0)}
                 }
             }
+            BillingSettings(market:$market)
             Section("Availability"){WorkCalendar(provider:market.shop)}
             Section {
                 ForEach(0..<7,id:\.self){day in
@@ -101,6 +102,7 @@ struct ShopHome:View {
             }
             DisclosureGroup("Working calendar"){WorkCalendar(provider:market.shop)}
             NavigationLink {ShopReviews(market:$market,seller:market.current)} label:{Label("Shop reviews",systemImage:"star")}
+            NavigationLink {InvoicesView(market:$market,sales:true)} label:{Label("Invoices",systemImage:"doc.text")}
             NavigationLink { Reports(market:$market,sales:true) } label:{Label("Sales & taxes",systemImage:"chart.bar")}
         }
         Section("My listings") {
@@ -130,6 +132,7 @@ struct ShopHome:View {
                 Text("Total spent · All time").font(.subheadline).foregroundStyle(.secondary)
                 Text(bif(market.purchases.reduce(0){$0+$1.total})).font(.title.bold()).foregroundStyle(Color.hafi)
             }
+            NavigationLink {InvoicesView(market:$market,sales:false)} label:{Label("Invoices",systemImage:"doc.text")}
             NavigationLink {PurchaseHistory(market:$market)} label:{Label("History & invoices",systemImage:"doc.text")}
             NavigationLink {Reports(market:$market)} label:{Label("Reports",systemImage:"chart.bar")}
         }
@@ -161,6 +164,7 @@ struct ListingEditor:View {
     let onSave:(Listing)->Void
     @State private var price=""
     @State private var rate=""
+    @State private var discount=""
     @State private var invalid=false
     var body:some View {
         NavigationStack {
@@ -179,9 +183,12 @@ struct ListingEditor:View {
                 }
                 Section {
                     HStack {Text("Price · BIF");Spacer();TextField("Price",text:$price).multilineTextAlignment(.trailing).keyboardType(.numberPad)}
+                    TextField("Unit (e.g. hour, bag)",text:Binding(get:{listing.unit ?? ""},set:{listing.unit=$0}))
+                    HStack {Text("Discount per unit · FBu");Spacer();TextField("Discount",text:$discount).multilineTextAlignment(.trailing).keyboardType(.numberPad)}
                     HStack {Text("Taxes · %");Spacer();TextField("Tax rate",text:$rate).multilineTextAlignment(.trailing).keyboardType(.decimalPad)}
                     if let p=Int(price),(0...999999999).contains(p),let tax=Listing.parseRate(rate){
-                        LabeledContent("Including tax",value:bif(p+(p*tax+5000)/10000))
+                        let net=max(0,p-max(0,Int(discount) ?? 0))
+                        LabeledContent("Including tax",value:bif(net+TaxConfig.tax(net,tax)))
                     }
                 } header:{Text("Pricing")} footer:{Text("Enter the price before tax and a rate from 0 to 100%.")}
                 Section {
@@ -191,10 +198,11 @@ struct ListingEditor:View {
                 DisclosureGroup("Working calendar"){WorkCalendar(provider:provider)}
             }.alert("Check this listing",isPresented:$invalid){Button("OK",role:.cancel){}} message:{Text("Complete all fields and check your price and tax rate.")}
             .navigationTitle("Listing").navigationBarTitleDisplayMode(.inline)
-            .onAppear{price=String(listing.price);rate=listing.percent}
+            .onAppear{price=String(listing.price);discount=String(listing.discount ?? 0);rate=listing.name.isEmpty && provider.billing.qualified ? String(Double(TaxConfig.defaultVAT)/100):listing.percent}
             .toolbar {
                 ToolbarItem(placement:.cancellationAction){Button("Cancel"){dismiss()}}
                 ToolbarItem(placement:.confirmationAction){Button("Save"){
+                    listing.discount=discount.isEmpty ? 0:(Int(discount) ?? -1)
                     listing.price=Int(price) ?? -1; listing.rate=Listing.parseRate(rate) ?? -1
                     if listing.valid {onSave(listing);dismiss()}else{invalid=true}
                 }}
@@ -220,7 +228,8 @@ struct ListingDetail:View {
                 }.padding(.vertical,3)
                 VStack(alignment:.leading,spacing:5) {
                     LabeledContent("Total",value:bif(item.total)).bold()
-                    Text(bif(item.price)+" + "+bif(item.tax)+" tax ("+item.percent+"%)").font(.subheadline).foregroundStyle(.secondary)
+                    if let discount=item.discount,discount>0 {Text("Discount · "+bif(discount)).font(.subheadline)}
+                    Text(bif(item.net)+" + "+bif(item.tax)+" tax ("+item.percent+"%)").font(.subheadline).foregroundStyle(.secondary)
                 }
             }
             Section(shop.name+" · "+shop.area){
@@ -273,7 +282,7 @@ struct PurchaseHistory:View {
                         Text(r.provider+" · "+r.area).foregroundStyle(.secondary)
                         Text(r.outcome).font(.caption)
                         Text(Days.text(r.date)+" · "+bif(r.total)).font(.subheadline.bold())
-                        Text((r.sample ? "Sample · ":"")+(r.issued ? "Invoice "+r.title:"No invoice issued")).font(.caption).foregroundStyle(Color.hafi)
+                        Text((r.sample ? "Sample · ":"")+(r.issued ? "Document available":"No document issued")).font(.caption).foregroundStyle(Color.hafi)
                     }.padding(.vertical,4)
                 }
             }
@@ -298,9 +307,10 @@ struct Reports:View {
             Section {
                 Text(bif(result.total)).font(.largeTitle.bold()).foregroundStyle(Color.hafi)
                 LabeledContent("Before tax",value:bif(result.amount))
-                LabeledContent(sales ? "Tax collected":"Tax paid",value:bif(result.tax))
+                LabeledContent("Tax on issued documents",value:bif(result.tax))
+                LabeledContent("Withholding",value:bif(result.withholding))
                 LabeledContent("Transactions",value:String(result.entries.count))
-            } header:{Text(sales ? "Gross sales":"Total spent")} footer:{
+            } header:{Text(sales ? "Net billed sales":"Net billed purchases")} footer:{
                 if result.entries.contains(where:{$0.sample}){Text("Includes sample transactions for this demo.")}
             }
             Section {
@@ -315,27 +325,11 @@ struct Reports:View {
     }
 }
 
-struct InvoiceFile: FileDocument {
-    static var readableContentTypes:[UTType]{[.pdf]}
-    let pdf:Data
-    init(configuration:ReadConfiguration)throws {pdf=configuration.file.regularFileContents ?? Data()}
-    init(_ record:Record) {
-        pdf=UIGraphicsPDFRenderer(bounds:CGRect(x:0,y:0,width:595,height:842)).pdfData {context in
-            context.beginPage()
-            for (i,s) in record.invoiceLines.enumerated(){
-                let font:UIFont = [0,1,8].contains(i) ? .boldSystemFont(ofSize:22):.systemFont(ofSize:16)
-                (s as NSString).draw(in:CGRect(x:44,y:48+70*i,width:507,height:65),withAttributes:[.font:font,.foregroundColor:UIColor.black])
-            }
-        }
-    }
-    func fileWrapper(configuration:WriteConfiguration)throws->FileWrapper{FileWrapper(regularFileWithContents:pdf)}
-}
 struct ReceiptView:View {
     @Binding var market:Market
     let id:String
     var record:Record {market.purchases.first{$0.id==id}!}
-    @State private var export=false
-    @State private var result=""
+
     var body:some View {
         List {
             Section {
@@ -348,20 +342,16 @@ struct ReceiptView:View {
                     LabeledContent("Tax",value:bif(record.tax))
                 }
                 LabeledContent("Total",value:bif(record.total)).bold()
-            } header:{Text(record.issued ? "Demo invoice "+record.title:"No invoice issued")}
+            } header:{Text("Purchase · "+String(record.id.prefix(12)))}
             if market.eligible(record){
                 NavigationLink {RatingForm(market:$market,order:record)} label:{Label(record.review==nil ? "Rate purchase":"Edit rating",systemImage:"star")}
             }
             if market.members.indices.contains(record.seller) {
                 NavigationLink("Shop reviews"){ShopReviews(market:$market,seller:record.seller)}
             }
-            if record.issued{
-                Button {export=true} label:{Label("Download invoice · PDF",systemImage:"arrow.down.doc")}
-                    .fileExporter(isPresented:$export,document:InvoiceFile(record),contentType:.pdf,defaultFilename:record.title){completion in
-                        switch completion{case .success:result="Saved to Files";case .failure(let error):result=error.localizedDescription}
-                    }
-                if !result.isEmpty{Text(result)}
+            ForEach(InvoiceService.list(market,sales:false).filter{$0.reference==(record.askID ?? record.id)}){bill in
+                NavigationLink(bill.number ?? bill.kind.label(false)){DocumentView(market:$market,id:bill.id)}
             }
-        }.navigationTitle(record.issued ? "Invoice":"Purchase")
+        }.navigationTitle("Purchase")
     }
 }

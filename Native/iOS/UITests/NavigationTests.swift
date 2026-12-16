@@ -64,7 +64,7 @@ final class NavigationTests: XCTestCase {
         try tap(app.buttons["History & invoices"])
         try tap(app.buttons.containing(NSPredicate(format:"label CONTAINS 'Tap repair'")).firstMatch)
         capture("Invoice")
-        XCTAssertTrue(app.buttons["Download invoice · PDF"].exists)
+        XCTAssertFalse(app.buttons["Download PDF"].exists)
         try tap(app.buttons["Rate purchase"])
         try tap(app.buttons["Shop 5 stars"])
         try tap(app.buttons["Service or item 4 stars"])
@@ -159,5 +159,67 @@ final class NavigationTests: XCTestCase {
         app.buttons["Shop reviews"].firstMatch.tap()
         XCTAssertTrue(app.textFields["Public reply"].waitForExistence(timeout:4))
         capture("Reviews")
+    }
+
+    @MainActor func testBilling() throws {
+        let app=XCUIApplication()
+        app.launchArguments=["-HafiUITest","-HafiSeedTest"]
+        app.launch()
+        func snap(_ name:String){
+            let a=XCTAttachment(screenshot:app.screenshot())
+            a.name=name;a.lifetime = .keepAlways;add(a)
+        }
+        let tabs=app.tabBars.firstMatch.buttons
+        XCTAssertTrue(tabs["Shop"].waitForExistence(timeout:8))
+        tabs["Shop"].tap()
+        app.buttons["Invoices"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["bill-0"].firstMatch.waitForExistence(timeout:4))
+        snap("SellerInvoices")
+        app.buttons["bill-0"].firstMatch.tap()
+        snap("Draft")
+        for _ in 0..<4 {
+            if app.buttons["Issue"].firstMatch.isHittable {break}
+            app.swipeUp()
+        }
+        app.buttons["Issue"].firstMatch.tap()
+        app.sheets.buttons["Issue"].firstMatch.tap()
+        app.swipeUp()
+        XCTAssertTrue(app.buttons["Mark as paid"].waitForExistence(timeout:5))
+        snap("Payment")
+        app.buttons["Mark as paid"].tap()
+        XCTAssertTrue(app.buttons["Issue Credit Note"].waitForExistence(timeout:4))
+        app.buttons["Issue Credit Note"].tap()
+        app.sheets.buttons["Issue full credit note"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Credit Note"].waitForExistence(timeout:4))
+        snap("CreditNote")
+    }
+
+    @MainActor func testBuyerDocuments() throws {
+        let app=XCUIApplication()
+        app.launchArguments=["-HafiUITest","-HafiSeedTest"]
+        app.launch()
+        let tabs=app.tabBars.firstMatch.buttons
+        XCTAssertTrue(tabs["Shop"].waitForExistence(timeout:8))
+        tabs["Shop"].tap()
+        app.segmentedControls.buttons["Buyer"].tap()
+        app.buttons["Invoices"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["bill-1"].firstMatch.waitForExistence(timeout:4))
+        let a=XCTAttachment(screenshot:app.screenshot())
+        a.name="BuyerInvoices";a.lifetime = .keepAlways;add(a)
+        app.buttons["bill-1"].firstMatch.tap()
+        app.segmentedControls.buttons["Français"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Télécharger"].exists && app.buttons["Partager"].exists)
+        app.buttons["Aperçu PDF"].tap()
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout:3))
+        let preview=XCTAttachment(screenshot:app.screenshot())
+        preview.name="BuyerPDF";preview.lifetime = .keepAlways;add(preview)
+        app.buttons["Done"].tap()
+        let report=app.buttons["Signaler un problème"].firstMatch
+        XCTAssertTrue(report.waitForExistence(timeout:5))
+        if !report.isHittable {app.swipeUp()}
+        report.tap()
+        XCTAssertTrue(app.textFields["Message"].waitForExistence(timeout:5))
+        let problem=XCTAttachment(screenshot:app.screenshot())
+        problem.name="InvoiceChat";problem.lifetime = .keepAlways;add(problem)
     }
 }

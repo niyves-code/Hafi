@@ -106,11 +106,6 @@ struct Record: Codable, Equatable, Identifiable {
     var review:Review?, listingID:String?
     var outcome:String {cancelled==true ? "Cancelled · No charge":"Completed"+(rating.map{" · You rated \($0)/5"} ?? "")}
     var total:Int {cancelled==true ? 0:amount+tax-(withheld ?? 0)}
-    var title:String {"HF-"+id}
-    var invoiceLines:[String] {
-        let money=Desk().money
-        return ["HAFI    /    DEMO INVOICE",title,Days.text(date),provider,area+" · Bujumbura",item,"Subtotal    "+money(amount),"Tax    "+money(tax),"Total    "+money(total),"Local simulation · No payment was processed."]
-    }
 }
 
 struct Summary {

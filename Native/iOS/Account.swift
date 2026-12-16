@@ -9,6 +9,14 @@ struct AccountRoot: View {
         if let data=defaults.data(forKey:"market.v1"),var value=try? JSONDecoder().decode(Market.self,from:data){value.installSeeds();return value}
         return Market(old:defaults.data(forKey:"desk").flatMap{try? JSONDecoder().decode(Desk.self,from:$0)})
     }()
+    @State private var pendingLink:String?
+    @State private var verifying=false
+    @State private var verifiedID:String?
+    private func checkLink(){
+        guard signedIn,!splash,let pendingLink else{return}
+        verifiedID=InvoiceService.verify(market,pendingLink)?.id
+        self.pendingLink=nil;verifying=true
+    }
     @State private var splash = true
     @State private var signedIn = AccountRoot.testing && ProcessInfo.processInfo.arguments.contains("-HafiSeedTest")
     var body: some View {
@@ -24,6 +32,23 @@ struct AccountRoot: View {
                 AccountPage(market:$market,signedIn:$signedIn)
             }
         }.tint(.hafi)
+        .onOpenURL{url in pendingLink=url.absoluteString;checkLink()}
+        .onChange(of:signedIn){_,signed in
+            if signed,!Self.testing,let data=try? JSONEncoder().encode(market){UserDefaults.standard.set(data,forKey:"market.v1")}
+            checkLink()
+        }
+        .onChange(of:splash){_,_ in checkLink()}
+        .sheet(isPresented:$verifying){
+            NavigationStack{
+                Group{
+                    if let id=verifiedID {
+                        DocumentView(market:$market,id:id).safeAreaInset(edge:.top){
+                            Label("Found in your local records",systemImage:"checkmark.seal.fill").foregroundStyle(Color.hafi).padding(8)
+                        }
+                    }else{ContentUnavailableView("Document unavailable",systemImage:"lock.doc",description:Text("No matching issued document for this account on this device."))}
+                }.toolbar{Button("Done"){verifying=false}}
+            }
+        }
         .onChange(of:market) { _,value in
             if !Self.testing,let data=try? JSONEncoder().encode(value){UserDefaults.standard.set(data,forKey:"market.v1")}
         }
