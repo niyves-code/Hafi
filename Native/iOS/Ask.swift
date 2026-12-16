@@ -5,6 +5,7 @@ struct AskComposer:View {
     @Binding var draft:AskDraft
     @StateObject private var capture=AskCapture()
     @FocusState private var focus:String?
+    @Environment(\.dynamicTypeSize) private var size
     private var desk:Desk {market.desk}
     private func manual<T>(_ path:WritableKeyPath<AskDraft,T>,_ label:String)->Binding<T>{
         Binding(get:{draft[keyPath:path]},set:{v in
@@ -56,15 +57,18 @@ struct AskComposer:View {
             }
         }.askCard()
     }
+    private var adaptiveRow:AnyLayout {
+        size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading)):AnyLayout(HStackLayout())
+    }
     private var details:some View {
         VStack(alignment:.leading,spacing:14){
-            HStack {
+            adaptiveRow {
                 title("Category","square.grid.2x2")
                 Spacer()
                 Picker("Category",selection:manual(\.category,"Category")){ForEach(AIService.categories,id:\.self){Text($0)}}.labelsHidden()
             }
             Divider()
-            HStack {
+            adaptiveRow {
                 title("Location","mappin.and.ellipse")
                 Spacer()
                 Button {focus=nil;capture.locate{manual(\.address,"Location").wrappedValue=$0}} label:{Label("Use current",systemImage:"location.fill").font(.footnote.bold())}
@@ -74,7 +78,7 @@ struct AskComposer:View {
             title("Urgency","clock")
             Picker("Urgency",selection:manual(\.urgency,"Urgency")){
                 ForEach(desk.times.indices,id:\.self){i in Text(desk.times[i]).tag(i)}
-            }.pickerStyle(.segmented)
+            }.modifier(QueuePickerStyle())
             HStack{
                 title("Quantity","number")
                 Spacer()
@@ -103,7 +107,7 @@ struct AskComposer:View {
                             HStack(alignment:.top) {
                                 VStack(alignment:.leading,spacing:6) {
                                     Text(q.shop).font(.headline)
-                                    Text(desk.money(q.total)+" · "+market.members[id].profile.reputation).font(.subheadline)
+                                    Text(desk.money(q.total)+" · "+market.reputation(id)).font(.subheadline)
                                     Text(q.reason ?? "").font(.footnote).foregroundStyle(match.warning==nil ? Color.secondary:Color.orange)
                                 }
                                 Spacer()
@@ -136,32 +140,5 @@ private extension View {
     func askCard()->some View {
         self.padding(18).frame(maxWidth:.infinity,alignment:.leading)
             .background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:24))
-    }
-}
-struct Conversation:View {
-    @Binding var desk:Desk
-    let index:Int
-    @State private var message=""
-    @Environment(\.dismiss) var dismiss
-    var body:some View {
-        NavigationStack {
-            if let r=desk.selected,r.quotes.indices.contains(index) {
-                let q=r.quotes[index]
-                List {
-                    Section("Demo chat · On this device"){
-                        Text(desk.money(q.total)+" · "+q.info)
-                        ForEach(Array((q.chat ?? []).enumerated()),id:\.offset){_,text in
-                            Text(text).frame(maxWidth:.infinity,alignment:.trailing).foregroundStyle(Color.hafi)
-                        }
-                    }
-                }.navigationTitle(q.shop).navigationBarTitleDisplayMode(.inline)
-                .safeAreaInset(edge:.bottom){
-                    HStack {
-                        TextField("Message",text:$message,axis:.vertical).textFieldStyle(.roundedBorder)
-                        Button("Send"){desk.chat(index,message);message=""}
-                    }.padding().background(.regularMaterial)
-                }.toolbar{Button("Done"){dismiss()}}
-            }
-        }
     }
 }

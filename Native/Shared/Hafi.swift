@@ -4,6 +4,9 @@ struct Quote: Codable, Equatable {
     var shop: String
     var total: Int
     var minutes: Int
+    var thread:String?, messages:[ChatMessage]?
+    var listingID:String?
+    var duration:ServiceRate?,periods:Int?
     var manual:Bool?
     var seller:Int?, km:Double?, availability:String?, tax:Int?, reason:String?, chat:[String]?
     var info:String {
@@ -14,8 +17,10 @@ struct Quote: Codable, Equatable {
 struct Request: Codable, Equatable {
     let part: String, amount: Int, area: String, due: Int
     var quotes: [Quote] = []
+    var orderOnly:Bool?
     var chosen: Int?
     var collected: Bool?
+    var key:String?,posted:Double?,distance:Double?,direct:Int?
     var category:String?, date:Int?, photos:[Attachment]?, budget:String?
     var status:String { !pending ? "Closed" : quotes.isEmpty ? "Open":"Has responses" }
     var info:String {[category,amount>1 ? "Qty \(amount)":nil,budget,date.map{Days.text($0)}].compactMap{$0}.filter{!$0.isEmpty}.joined(separator:" · ")}
@@ -107,7 +112,7 @@ struct Desk: Codable, Equatable {
         case "shop","history":
             let shop = page == "shop"
             hero(shop ? t("Ma boutique","My shop") : "My Asks",shop ? t("Demandes en attente de devis","Requests waiting for your quote") : t("Historique sur cet appareil","History on this device"))
-            for (i,r) in orders.enumerated() where !shop || r.acceptsQuote {
+            for (i,r) in orders.enumerated() where r.orderOnly != true && (!shop || r.acceptsQuote) {
                 let status = r.status
                 b.append(Block("row",r.label,r.area+"  ·  "+times[r.due]+"  ·  "+status, shop ? "reply" : "open",[],i))
             }
@@ -131,11 +136,10 @@ struct Desk: Codable, Equatable {
                 for (i,q) in r.quotes.enumerated() where r.chosen == nil || r.chosen == i {
                     b.append(Block("card",q.shop+" · "+money(q.total),q.info))
                     if let reason=q.reason {b.append(Block("note","AI suggested · "+reason))}
-                    button("Chat","chat",i,secondary:true)
+                    if q.seller != nil {button("Chat","chat",i,secondary:true)}
                     if r.pending {button("Accept","pick",i)}
                 }
                 if r.pending {
-                    if r.acceptsQuote { button(t("Répondre comme vendeur","Reply from my shop"),"reply",current,secondary:true) }
                     button(t("Copier pour WhatsApp","Copy French message"),"copy",secondary:true)
                 } else if r.collected == nil {
                     b.append(Block("note",t("Vérifiez avant de payer.","Check the work or goods before paying.")))

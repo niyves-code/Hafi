@@ -1,24 +1,60 @@
 import Foundation
 
+// Only presentation state goes on the Back stack. Restoring a screen must
+// never roll back a payment, read flag or other change to the marketplace.
+private struct ReturnPoint:Codable {
+    var page:String,corePage:String,current:Int,selected:Int,thread:String
+    var draft:[String:String],flow:OrderFlow,billID:String,returnToOrder:Bool
+    var offset:Int, destination="", entry=""
+}
 private struct Screen: Codable {
+    var trail=[ReturnPoint]()
+    var restoreOffset:Int?
+    var returning:Bool {
+        guard let last=trail.last,last.destination==page else{return false}
+        return page != "orders" || flow.page==last.entry || flow.page=="detail" && last.entry=="checkout"
+    }
+    var flow=OrderFlow(),returnToOrder=false
     var market:Market
+    var billingSales=false,billFrench=false,billID="",verified=""
+    var paymentMethod=PayMethod.cash,billFilters=BillFilter()
+    var due:Int?
+    var profileVat=false,profileFrench=false
     var page="signin",buyer=false, sales=false,period=4, month=Days.start(Days.today)
     var draft=[String:String]()
     var phone="",token="",error=""
     var listing=Listing()
+    var rateEdit:RateDraft?,pricingID:String?
+    var priceFilter=RateFilter()
+    var thread="",chatOrigin="core",chatQuery="",jobID="",slot=0
+    var filters=NearbyFilters()
+    var requestTabs:Block {Block("choice","","","requestTabs",["My Asks","Nearby Asks"],page=="nearby" ? 1:0)}
     var selected=0
+    var shopQuery="", reviewOrigin="shop", reviewedShop=0
+    var rating=0,serviceRating=0, reviewPhoto:Attachment?
     var origin="more"
     var signed:Bool { !["signin","signup","otp","names"].contains(page) }
     var core:Desk {get{market.desk} set{market.desk=newValue}}
     var tab:Int {
-        if page=="chat"{return 1}
+        if ["chat","chats","nearby","response"].contains(page){return 1}
+        if page=="favorites"{return 3}
         if page=="core" {return core.tab}
         if ["profile","historyBills","reports","invoice"].contains(page) {return origin=="more" ? 3:2}
         return ["more","alerts","settings"].contains(page) ? 3:2
     }
     var back:String {
+        if returning {return "pop"}
         switch page {
+        case "rateEditor":return "cancelRate"
+        case "orders":return flow.back ? "o.back":"shop"
+        case "documents":return "shop"
+        case "document","unbilled":return returnToOrder ? "resumeOrder":"documents"
+        case "orderRef":return "document"
+        case "response":return "nearby"
         case "chat":return "conversationBack"
+        case "reviews":return "reviewsBack"
+        case "rating":return "ratingBack"
+        case "favorites":return "more"
         case "signin":return "exit"
         case "signup":return "signin"
         case "otp":return "signup"
@@ -87,8 +123,7 @@ private struct Screen: Codable {
             for match in matches {
                 let q=match.quote
                 guard let seller=q.seller else{continue}
-                let provider=market.members[seller].profile
-                let detail=core.money(q.total)+" · "+provider.reputation+"\n"+(q.reason ?? "")
+                let detail=core.money(q.total)+" · "+market.reputation(seller)+"\n"+(q.reason ?? "")
                 b.append(Block(match.days==7 ? "card":"row",(d.target==seller ? "✓ ":"")+q.shop,detail,"target",[],seller))
             }
         }
@@ -96,18 +131,90 @@ private struct Screen: Codable {
         b.append(Block("note","Local demo · Responses are simulated"))
         return b
     }
+    mutating func navigate(_ key:String,_ index:Int,_ fields:[String:String]){
+        var inputs=fields
+        let offset=Int(inputs.removeValue(forKey:"scrollY") ?? "") ?? 0
+        restoreOffset=nil
+        if key=="back",returning,let p=trail.popLast() {
+            page=p.page;core.page=p.corePage;core.current=p.current;selected=p.selected
+            draft=p.draft;thread=p.thread;flow=p.flow;billID=p.billID
+            returnToOrder=p.returnToOrder;restoreOffset=p.offset;error=""
+            return
+        }
+        if ["ask","shop","history","more","again","logout"].contains(key){trail=[]}
+        let links=[
+            "chats","openRoom","chat","problem","chatOrder","askOrder","purchase","pick","acceptOffer",
+            "billRef","historyDocument","verifyLink","noticeOrder","noticeAsk","noticePurchase","chatAsk",
+            "o.chat","o.bill","o.credit","o.rate","details","edit","add","reviews","showDocument","invoice",
+            "rating","ordersBuyer","ordersSeller","ordersRider","ordersFees","ordersWallet","ordersCart","listBills",
+            "profile","reports","historyBills","favorites","settings","alerts","respond","open","newRate","editRate"
+        ]
+        let refresh=key=="refresh" || key=="orderTick"
+        if signed && (refresh || links.contains(key)) {
+            if page=="core",core.page=="ask" {_=handleAsk("refresh",0,inputs)}
+            else if page=="rateEditor" {_=rateAction("ratePreview",0,inputs)}
+            else if page=="orders" {for (k,v) in inputs {flow.fields[k]=v}}
+            else if page != "core" {for (k,v) in inputs where k != "result" {draft[k]=v}}
+            if refresh {
+                if page=="chats",let query=inputs["chatQuery"] {chatQuery=query}
+                if page=="shop" && buyer {
+                    shopQuery=inputs["query"] ?? shopQuery
+                    priceFilter.low=inputs["priceLow"] ?? priceFilter.low
+                    priceFilter.high=inputs["priceHigh"] ?? priceFilter.high
+                }
+                return
+            }
+            var point=ReturnPoint(page:page,corePage:core.page,current:core.current,selected:selected,thread:thread,draft:draft,flow:flow,billID:billID,returnToOrder:returnToOrder,offset:offset)
+            perform(key,index,inputs)
+            if page != point.page || core.page != point.corePage || billID != point.billID {
+                // Limit cyclic order → chat → order links in the transient session.
+                if trail.count>=24 {trail.removeFirst()}
+                point.destination=page;point.entry=flow.page
+                trail.append(point)
+            }
+        } else {
+            let old=page
+            perform(key,index,inputs)
+            if page != old,trail.last?.destination==old {
+                if key=="respondNow" {trail[trail.count-1].destination=page}
+                else if trail.last?.page==page {restoreOffset=trail.removeLast().offset}
+            }
+        }
+    }
     mutating func perform(_ key:String,_ index:Int,_ inputs:[String:String]){
         let k = key=="back" ? back:key
         error=""
+        if signed && orderAction(k,index,inputs){return}
         if page=="core" && core.page=="ask" && handleAsk(k,index,inputs){return}
         if page=="core",let input=inputs["core"] {
             if core.page=="ask" {core.part=input}
             if core.page=="quote"{core.price=input}
         }
+        if signed && page=="rateEditor" && rateAction(k,index,inputs){return}
+        if page=="shop" && buyer {
+            if let low=inputs["priceLow"] {priceFilter.low=low}
+            if let high=inputs["priceHigh"] {priceFilter.high=high}
+            if let q=inputs["query"] {shopQuery=q}
+        }
         if page != "core" {for (k,v) in inputs where !["result","nameHint","red","green","blue","core","secret","otp"].contains(k){draft[k]=v}}
         func text(_ name:String)->String {(draft[name] ?? "").trimmingCharacters(in:.whitespacesAndNewlines)}
+        if handleDocument(k,index,inputs){return}
         let names=[text("first"),text("middle"),text("last")]
         switch k {
+        case "noticeOrder":
+            if let order=market.notifiedOrder(inputs["result"] ?? "") {openFlow(order)}
+            else {page="alerts";error="Order unavailable for this account."}
+        case "noticeAsk":
+            guard core.orders.indices.contains(index) else{return}
+            core.perform("open",value:index);page="core"
+        case "noticePurchase":
+            guard market.purchases.indices.contains(index) else{return}
+            if let b=market.issuedDocument(market.purchases[index]) {showBill(b.id)}
+            else {selected=index;page="invoice"}
+        case "chatAsk":
+            guard let room=ChatService.room(market,thread) else{return}
+            if room.buying {core.perform("open",value:room.order);page="core"}
+            else {page="chatRequest"}
         case "signin","signup":page=k;draft=[:];token=""
         case "auth":
             phone=Market.identity(text("login"))
@@ -133,10 +240,15 @@ private struct Screen: Codable {
             page=k
             if k=="profile" {
                 month=Days.start(Days.today)
-                draft=["first":market.me.first,"middle":market.me.middle,"last":market.me.last,"name":market.shop.name]
+                let billing=market.shop.billing
+                profileVat=billing.vat;profileFrench=billing.french
+                draft=["phone":billing.phone,"tin":billing.tin,"addressLine":billing.address,"terms":billing.terms,"first":market.me.first,"middle":market.me.middle,"last":market.me.last,"name":market.shop.name]
             }
+        case "vat":profileVat.toggle()
+        case "billDefault":profileFrench=index==1
         case "saveProfile":
             guard !names[0].isEmpty,!names[2].isEmpty,!text("name").isEmpty else {error="Enter first, last and shop names.";return}
+            market.shop.billing=BillingProfile(phone:text("phone"),address:text("addressLine"),tin:text("tin"),terms:text("terms"),vat:profileVat,french:profileFrench)
             market.me.first=names[0];market.me.middle=names[1];market.me.last=names[2];market.shop.name=text("name");page=origin
         case "shopArea":market.shop.area=core.zones[index]
         case "weekday":market.shop.toggle(index)
@@ -144,47 +256,155 @@ private struct Screen: Codable {
         case "month":month=Days.start(month,index)
         case "edit","add":
             listing=k=="add" ? Listing():market.shop.listings[index]
-            draft=["name":listing.name,"summary":listing.summary,"description":listing.details,"price":String(listing.price),"rate":listing.percent]
+            if k=="add" && market.shop.billing.qualified{listing.rate=TaxConfig.defaultVAT}
+            draft=["stock":String(listing.remaining),"unit":listing.unit ?? "","discount":String(listing.discount ?? 0),"name":listing.name,"summary":listing.summary,"description":listing.details,"price":String(listing.price),"rate":listing.percent]
             page="editor"
-        case "chat":page="chat";selected=index;draft=[:]
-        case "conversationBack":page="core";draft=[:]
-        case "sendChat":core.chat(selected,text("message"));draft=[:]
-        case "attached":listing.photo=attachment(inputs)
-        case "removePhoto":listing.photo=nil
+        case "chat":
+            if let id=ChatService.open(&market,index){thread=id;chatOrigin="core";page="chat";draft=[:]}
+        case "chats":page=k;draft=[:];chatQuery=""
+        case "findChat":chatQuery=text("chatQuery")
+        case "openRoom":
+            let rooms=ChatService.roomList(market,query:chatQuery)
+            guard rooms.indices.contains(index) else{return}
+            thread=rooms[index].id;chatOrigin="chats";page="chat";draft=[:];ChatService.markRead(&market,thread)
+        case "conversationBack":page=chatOrigin;draft=[:]
+        case "sendChat":
+            if ChatService.send(&market,thread,text:text("message")){draft=[:]}
+        case "voiceNote":
+            if let file=inputs["result"],!file.contains("/") {_=ChatService.send(&market,thread,audio:file)}
+        case "located":
+            if page=="chat" && !ChatService.send(&market,thread,location:inputs["result"] ?? ""){error="Accept an offer before sharing your location."}
+        case "newPrice":
+            if ChatService.send(&market,thread,offer:Int(text("offer")) ?? 0){draft=[:]}
+            else{error="Enter a price and check your working days."}
+        case "acceptOffer":
+            if ChatService.accept(&market,thread),let o=market.trades.first(where:{$0.thread==thread}) {openFlow(o)}
+        case "blockUser":ChatService.toggleBlock(&market,thread)
+        case "reportUser":ChatService.report(&market,thread)
+        case "pick":
+            guard let request=core.selected,request.quotes.indices.contains(index) else{return}
+            let q=request.quotes[index]
+            if let id=q.thread{ChatService.accept(&market,id)}
+            else if let seller=q.seller,ChatService.blocked(market,seller){return}
+            else {InvoiceService.accepted(&market,order:core.current,quote:index)}
+            if let o=market.trades.first(where:{$0.ask==request.key}) {openFlow(o)}
+        case "requestTabs","nearby":
+            core.perform("history")
+            page=k=="nearby" || index==1 ? "nearby":"core";draft=[:]
+        case "filterCategory":filters.category=index
+        case "filterDistance":filters.distance=index
+        case "filterUrgency":filters.urgency=index
+        case "respond":
+            let jobs=ChatService.nearby(market,filter:filters)
+            guard jobs.indices.contains(index) else{return}
+            let job=jobs[index]
+            if let id=job.room {thread=id;chatOrigin="nearby";page="chat";ChatService.markRead(&market,id)}
+            else{jobID=job.id;slot=0;page="response";draft=[:]}
+        case "slot":slot=index
+        case "respondNow":
+            let slots=ChatService.slots(market.shop)
+            guard let job=ChatService.nearby(market,filter:filters).first(where:{$0.id==jobID}),slots.indices.contains(slot),
+                  let id=ChatService.respond(&market,job,price:Int(text("offer")) ?? 0,slot:slots[slot],text:text("message")) else{
+                error="Choose a working day and enter a price and message.";return
+            }
+            thread=id;chatOrigin="nearby";page="chat";draft=[:]
+        case "attached":
+            if page=="chat"{if let p=attachment(inputs){_=ChatService.send(&market,thread,photo:p)}}
+            else if page=="profile"{market.shop.avatar=attachment(inputs)}
+            else if page=="rating"{reviewPhoto=attachment(inputs)}else{listing.photo=attachment(inputs)}
+        case "removePhoto":if page=="profile"{market.shop.avatar=nil}else if page=="rating"{reviewPhoto=nil}else{listing.photo=nil}
+        case "shopSearch":shopQuery=text("query")
+        case "favorites":page=k
+        case "heart","bookmark":market.toggleSave(index,favorite:k=="heart")
+        case "again":market.askAgain(index);page="core";draft=[:]
+        case "reviews":reviewOrigin=page;reviewedShop=index;page=k;draft=[:];month=Days.start(Days.today)
+        case "reviewsBack":page=reviewOrigin;draft=[:]
+        case "flagFake","flagAbuse":market.reportReview(market.records[index].id,k=="flagFake" ? "Fake":"Abusive")
+        case "ownerReply":
+            if !market.replyReview(market.records[index].id,text("reply"+String(index))){error="Enter a reply. Only one reply per review."}
+        case "rating":
+            if let record=invoice,market.eligible(record){
+                rating=record.review?.shop ?? 0;serviceRating=record.review?.service ?? 0
+                reviewPhoto=record.review?.photo;draft=["review":record.review?.text ?? ""];page=k
+            }
+        case "ratingBack":page=returnToOrder ? "orders":"invoice";draft=[:]
+        case "stars":rating=index+1
+        case "serviceStars":serviceRating=index+1
+        case "saveReview":
+            if let r=invoice,market.rate(r.id,shop:rating,service:serviceRating,text:text("review"),photo:reviewPhoto){page=returnToOrder ? "orders":"invoice";draft=[:]}
+            else{error="Rate the shop and the service on a completed order within the edit window."}
         case "generate":
             listing.name=text("name")
             guard !listing.name.isEmpty else{error="Enter a name first.";return}
             let generated=AIService.describe(listing,area:market.shop.area)
             draft["summary"]=generated.0;draft["description"]=generated.1;listing.generated=true
+        case "rateFilter":priceFilter.type=index
+        case "resetPrices":priceFilter=RateFilter()
+        case "selectDuration":
+            let item=market.visible[selected].1
+            if item.activeRates.indices.contains(index) {pricingID=item.activeRates[index].id}
+        case "newRate","editRate":
+            if k=="editRate",let options=listing.rates,options.indices.contains(index) {rateEdit=RateDraft(options[index])}
+            else {
+                let used=Set((listing.rates ?? []).map{$0.package})
+                let unit=RateUnit.allCases.first{!used.contains($0.rawValue)} ?? .day
+                rateEdit=RateDraft(ServiceRate(unit:unit,price:0,tax:Listing.parseRate(text("rate")) ?? listing.rate))
+            }
+            page="rateEditor"
+        case "toggleRate":
+            if let rates=listing.rates,rates.indices.contains(index){listing.rates?[index].enabled.toggle()}
+        case "listingWallet":
+            let shops=WalletService.shops(market)
+            if shops.indices.contains(index){listing.walletShop=index==0 ? nil:shops[index].id}
         case "kind":listing.service=index==0
         case "availability":listing.available.toggle()
         case "publish":listing.enabled.toggle()
         case "saveListing":
             listing.name=text("name");listing.summary=text("summary");listing.details=text("description")
+            listing.unit=text("unit");listing.discount=text("discount").isEmpty ? 0:Int(text("discount")) ?? -1
             listing.price=Int(text("price")) ?? -1;listing.rate=Listing.parseRate(text("rate")) ?? -1
-            if listing.valid {market.save(listing);page="shop";draft=[:]}else{error="Complete the listing. Use a whole price and 0–100% tax."}
+            if !listing.service {
+                guard let count=Int(text("stock")),(market.reserved(listing.id)...999999999).contains(count) else{error="Check stock and pending orders.";return}
+                listing.stock=count
+            }
+            listing.syncBasePrice()
+            if market.canSave(listing) {market.save(listing);page="shop";draft=[:]}else{error="Check price, tax and stock. Keep the listing type for open orders."}
         case "toggle":market.shop.listings[index].enabled.toggle()
-        case "remove":market.shop.listings.remove(at:index)
-        case "details":selected=index;page=k;month=Days.start(Days.today)
+        case "remove":if market.inUse(market.shop.listings[index].id){error="Finish open orders before removing this listing."}else{market.shop.listings.remove(at:index)}
+        case "details":selected=index;pricingID=market.visible[index].1.cheapest(priceFilter)?.id;page=k;month=Days.start(Days.today)
         case "purchase":
             let (seller,item)=market.visible[selected]
-            if seller != market.current && item.available && !market.members[seller].profile.days.isEmpty {
-                market.log(seller:seller,item:item,date:Days.today);origin="shop";page="historyBills"
-            }
+            guard seller != market.current else{return}
+            flow=OrderFlow();flow.product(&market,seller,item)
+            if let i=item.activeRates.firstIndex(where:{$0.id==pricingID}) {flow.update(&market,"o.option",i)}
+            page="orders";draft=[:]
         case "invoice":selected=index;page=k
         case "period":period=index
         case "sales":sales=index==1
         case "language","area":core.perform(k,value:index)
         default:
-            if k=="collect",let r=core.selected,r.collected==nil {market.recordPickup(r)}
+            if (k=="undo" || k=="close") && !InvoiceService.withdraw(&market){return}
+            if k=="collect",let r=core.selected,InvoiceService.canReopen(market,r),r.collected==nil {market.recordPickup(r)}
             page="core"
             if k=="reply" {buyer=false}
             core.perform(k,value:index,provider:market.shop)
         }
     }
     var blocks:[Block] {
+        if page=="rateEditor" {return rateBlocks()}
+        if page=="orders" {return flow.blocks(market)}
+        if ["document","documents","unbilled","orderRef"].contains(page){return documentBlocks()}
         if page=="core" && core.page=="ask"{return askBlocks}
-        if page=="core" && core.page != "quote" {return core.blocks}
+        if page=="core" && core.page=="history" {
+            return [Block("hero","Requests","Your Asks and nearby opportunities"),requestTabs]+Array(core.blocks.dropFirst())
+        }
+        if page=="core" && core.page != "quote" {
+            if let r=core.selected,let order=market.trades.first(where:{$0.ask != nil && $0.ask==r.key}) {
+                return core.blocks.filter{!["undo","close","collect"].contains($0.action)}+[Block("button",order.placed==nil && !order.closed ? "Continue checkout":"View order","","askOrder")]
+            }
+            if let r=core.selected,!InvoiceService.canReopen(market,r){return core.blocks.filter{!["undo","close"].contains($0.action)}}
+            return core.blocks
+        }
         var b=[Block]()
         func hero(_ name:String,_ sub:String){b.append(Block("hero",name,sub))}
         func row(_ name:String,_ sub:String,_ key:String,_ i:Int=0){b.append(Block("row",name,sub,key,[],i))}
@@ -195,18 +415,84 @@ private struct Screen: Codable {
         func field(_ label:String,_ key:String){b.append(Block("field",label,draft[key] ?? "",key))}
         func toggle(_ label:String,_ key:String,_ value:Bool){b.append(Block("switch",label,"",key,[],value ? 1:0))}
         func person(){field("First name","first");field("Middle name (optional)","middle");field("Last name","last")}
-        func calendar(_ p:Provider){
-            b.append(Block("calendar",Days.text(month,monthOnly:true),String(Days.start(month,1)-month),"month",p.days.map{String($0)},Days.weekday(month)))
+        func calendar(_ p:Provider,_ seller:Int?=nil){
+            let busy=market.blockedHours(seller ?? market.current)
+            let states=(month..<Days.start(month,1)).map{String(BookingCalendar.dayState($0,busy))}
+            b.append(Block("calendar",Days.text(month,monthOnly:true),String(states.count),"month",p.days.map{String($0)}+["busy:"+states.joined()],Days.weekday(month)))
+        }
+        func saves(_ id:Int){
+            if id != market.current {
+                button(market.me.favorites?.contains(id)==true ? "♥  Remove favorite":"♡  Favorite","heart",id,link:true)
+                button(market.me.bookmarks?.contains(id)==true ? "Remove bookmark":"Bookmark","bookmark",id,link:true)
+            }
         }
         func price(_ n:Int)->String {core.money(n)}
         switch page {
+        case "nearby":
+            hero("Requests","Open Asks near "+market.shop.area)
+            b.append(requestTabs)
+            let cats=NearbyFilters.categories,distances=filters.distanceLabels,times=["Any time"]+Array(core.times.prefix(3))
+            b.append(Block("period","Category",cats[filters.category],"filterCategory",cats,filters.category))
+            b.append(Block("period","Distance",distances[filters.distance],"filterDistance",distances,filters.distance))
+            b.append(Block("period","Urgency",times[filters.urgency],"filterUrgency",times,filters.urgency))
+            let jobs=ChatService.nearby(market,filter:filters)
+            if jobs.isEmpty{note("No nearby Asks. Increase the distance or change the category.")}
+            for (i,job) in jobs.enumerated(){
+                card(job.title,job.description+"\n"+core.times[job.due]+" · "+ChatService.age(job.posted))
+                if !job.photos.isEmpty{b.append(Block("photos","","","",job.photos.map{$0.file}))}
+                button(job.room==nil ? "Respond":"Open chat","respond",i)
+            }
+        case "response":
+            if let job=ChatService.nearby(market,filter:filters).first(where:{$0.id==jobID}){
+                hero(job.title,job.description)
+                let days=ChatService.slots(market.shop)
+                if days.indices.contains(slot) {
+                    field("Price · BIF","offer")
+                    b.append(Block("period","Available",days[slot],"slot",days,slot))
+                    field("Short message","message");button("Send response","respondNow")
+                } else{note("Set working days in your profile to respond.")}
+            }
+        case "chatRequest":
+            if let room=ChatService.room(market,thread){
+                let r=market.members[room.buyer].desk.orders[room.order]
+                hero(room.title,room.area)
+                card(r.status,r.info+" · "+core.times[r.due])
+                if let photos=r.photos {b.append(Block("photos","","","",photos.map{$0.file}))}
+            }
+        case "chats":
+            hero("Chats","Conversations linked to your Asks and orders")
+            b.append(Block("field","Search by name",chatQuery,"chatQuery"))
+            button("Search","findChat",link:true)
+            let rooms=ChatService.roomList(market,query:chatQuery)
+            if rooms.isEmpty {note(chatQuery.isEmpty ? "Start a chat from an Ask response or order.":"No chats found. Clear the name and search again.")}
+            for (i,r) in rooms.enumerated(){
+                let last=r.messages.last
+                b.append(Block("thread",r.name,r.blocked ? "Blocked":last?.preview ?? r.title,"openRoom",[r.avatar?.file ?? "",last?.stamp ?? "",String(r.blocked ? 0:r.unread)],i))
+            }
         case "chat":
-            if let r=core.selected,r.quotes.indices.contains(selected) {
-                let q=r.quotes[selected]
-                hero(q.shop,"Demo chat · On this device")
-                card(price(q.total),q.info)
-                for message in q.chat ?? [] {card("You",message)}
-                field("Message","message");button("Send","sendChat")
+            if let room=ChatService.room(market,thread){
+                hero(room.name,room.subtitle)
+                card(price(room.quote.total),room.quote.info)
+                if market.trades.contains(where:{$0.thread==thread && ($0.placed != nil || $0.buyer==market.current)}){button("View order","chatOrder")}
+                else {button("View Ask","chatAsk",link:true)}
+                if room.pending && !room.blocked {
+                    if room.buying {button("Accept offer","acceptOffer")}
+                    else {field("New price · BIF","offer");button("Send offer","newPrice",link:true)}
+                }
+                for (i,message) in room.messages.enumerated(){
+                    let sender=message.sender==market.current ? "You":room.name
+                    b.append(Block("bubble",sender+" · "+message.stamp,message.body,"",[],message.sender==market.current ? 1:0))
+                    if let p=message.photo{b.append(Block("photos","","","",[p.file]))}
+                    if message.audio != nil {button("Play voice note","playVoice",i,link:true)}
+                }
+                if !room.blocked {
+                    field("Message","message")
+                    b.append(Block("chatTools","","","",room.messages.map{$0.audio ?? ""}))
+                    button("Send","sendChat")
+                } else {note("Messaging blocked");b.append(Block("audioFiles","","","",room.messages.map{$0.audio ?? ""}))}
+                button(market.me.blocked?.contains(room.peer)==true ? "Unblock":"Block user","blockUser",link:true)
+                if market.me.reported?.contains(room.peer)==true {note("Reported · Local demo")}
+                else {button("Report user","reportUser",link:true)}
             }
         case "core": b=core.blocks;calendar(market.shop)
         case "signin","signup":
@@ -222,6 +508,8 @@ private struct Screen: Codable {
         case "names":hero("Your name","Your buyer and provider profile");person();button("Continue","register")
         case "more":
             hero(core.tabs[3],market.me.fullName)
+            row("Favorites","Saved and bookmarked shops","favorites")
+            row("Chats","Messages and price offers","chats")
             row("Profile",market.shop.name+" · Working calendar","profile")
             row("Notifications",market.me.notifications ? "Activity enabled":"Off","alerts")
             row("Settings","Language and pickup area","settings")
@@ -232,9 +520,11 @@ private struct Screen: Codable {
             hero("Notifications","On this device")
             toggle("In-app notifications","notifications",market.me.notifications)
             if market.me.notifications {
-                if market.purchases.isEmpty && core.orders.isEmpty {note("No activity yet.")}
-                for r in core.orders {card(r.label,"\(r.quotes.count) quotes")}
-                for r in market.purchases {card(r.issued ? "Invoice ready":"Purchase",r.item)}
+                button("Enable device notifications","enablePush",link:true)
+                for n in NotificationService.inbox(market){b.append(Block("row",n.message,n.detail,"noticeOrder",[n.id]))}
+                if market.purchases.isEmpty && core.orders.isEmpty {note("No activity yet. Start an Ask to see updates here.")}
+                for (i,r) in core.orders.enumerated() where r.orderOnly != true {row(r.label,"\(r.quotes.count) quotes","noticeAsk",i)}
+                for (i,r) in market.purchases.enumerated(){row(r.issued ? "Invoice ready":"Purchase",r.item,"noticePurchase",i)}
             }
         case "settings":
             hero("Settings","Saved on this device")
@@ -243,71 +533,171 @@ private struct Screen: Codable {
             toggle("In-app notifications","notifications",market.me.notifications)
         case "profile":
             hero("Profile",market.me.identity)
+            if let avatar=market.shop.avatar {b.append(Block("photos","","","removePhoto",[avatar.file]))}
+            else {b.append(Block("tools","","","listing"))}
             field("Shop or provider name","name");choice("Shop area","shopArea",core.zones,core.zones.firstIndex(of:market.shop.area) ?? 0)
             calendar(market.shop)
             note("Tap a weekday to change your regular schedule.")
             b.append(Block("week","","","weekday",market.shop.days.map{String($0)}))
-            person();button("Save profile","saveProfile")
+            person()
+            field("Phone for documents","phone");field("Business address","addressLine");field("Tax identification number (TIN)","tin")
+            toggle("VAT registered","vat",profileVat)
+            choice("Document language","billDefault",["English","Français"],profileFrench ? 1:0)
+            field("Notes and terms","terms")
+            note("Receipts are the default. Tax invoices require VAT registration and a TIN.")
+            button("Save profile","saveProfile")
         case "shop":
             hero("Shop",buyer ? "Discover services and goods":market.shop.name)
             choice("","role",["Shop owner","Buyer"],buyer ? 1:0)
             if buyer {
+                row("My Orders","Track deliveries and bookings","ordersBuyer")
+                row("Cart","Goods by seller","ordersCart")
+            }else{
+                row("Order management","New orders, fulfilment and returns","ordersSeller")
+                row("Delivery jobs","Pickup and delivery","ordersRider")
+                row("Delivery settings","Fees and vehicle","ordersFees")
+                row("Seller Wallet","Balances, commission and payouts","ordersWallet")
+            }
+            row("Invoices",buyer ? "Receipts, tax invoices and credit notes":"Drafts, payments and credit notes","listBills")
+            if buyer {
                 card(price(market.purchases.reduce(0){$0+$1.total}),"Total spent · All time")
                 row("History & invoices","Where you spent · Download PDFs","historyBills")
                 row("Reports","Spending and taxes","reports")
-                for (i,pair) in market.visible.enumerated(){
+                b.append(Block("field","Search shops or services",shopQuery,"query"))
+                b.append(Block("period","Pricing type",RateFilter.names[priceFilter.type],"rateFilter",RateFilter.names,priceFilter.type))
+                b.append(Block("field","Minimum · FBu",priceFilter.low,"priceLow"))
+                b.append(Block("field","Maximum · FBu",priceFilter.high,"priceHigh"))
+                note("Minimum booking total including VAT")
+                button("Search","shopSearch",link:true)
+                if priceFilter.active {button("Clear filters","resetPrices",link:true)}
+                if !priceFilter.valid {note("Check your budget range.")}
+                let matches=market.search(shopQuery,filter:priceFilter)
+                if matches.isEmpty {note("No matches. Change your search or clear the filters.")}
+                for pair in matches{
+                    guard let i=market.visible.firstIndex(where:{$0.1.id==pair.1.id}) else{continue}
                     let (seller,item)=pair
-                    row(item.name,market.members[seller].profile.name+" · "+market.members[seller].profile.reputation+" · "+(item.available ? price(item.total):"Unavailable"),"details",i)
+                    row(item.name,market.members[seller].profile.name+" · "+market.reputation(seller)+" · "+(item.bookable ? item.priceLabel(priceFilter):"Unavailable"),"details",i)
                 }
             }else{
                 button("Add listing","add")
                 for (i,item) in market.shop.listings.enumerated(){
-                    row(item.name,item.kind+" · "+item.status+" · "+price(item.total),"edit",i)
+                    row(item.name,item.kind+" · "+item.status+" · "+item.priceLabel(),"edit",i)
                     b.append(Block("manage",item.enabled ? "Disable":"Enable","","",[],i))
                 }
+                row("Shop reviews",market.reputation(market.current),"reviews",market.current)
                 row("Profile & calendar","Set working days","profile")
                 row("Sales & taxes","Reports","reports")
-                for (i,r) in core.orders.enumerated() where r.acceptsQuote {row("Quote · "+r.label,r.area,"reply",i)}
+                row("Nearby Asks","Respond to other buyers","nearby")
                 calendar(market.shop)
             }
         case "editor":
             hero("Listing","Edit your service or product")
             choice("Type","kind",["Service","Goods"],listing.service ? 0:1)
+            let shops=WalletService.shops(market)
+            if shops.count>1 {
+                let selected=shops.firstIndex{$0.id==listing.walletShop} ?? 0
+                b.append(Block("period","Seller Wallet",shops[selected].name,"listingWallet",shops.map{$0.name},selected))
+            }
             field("Name","name")
             if let photo=listing.photo{b.append(Block("photos","","","removePhoto",[photo.file]))}
             else {b.append(Block("tools","","","listing"))}
             button("Generate with AI","generate",link:true)
             if listing.generated==true {note("AI suggested · Edit both descriptions below")}
-            field("Short description","summary");field("Description","description");field("Price before tax · BIF","price");field("Taxes · %","rate")
+            if !listing.service{field("Units in stock","stock")}
+            field("Short description","summary");field("Description","description")
+            if listing.service {
+                for (i,r) in (listing.rates ?? []).enumerated(){
+                    row(r.title,r.display()+"\n"+r.detail,"editRate",i)
+                    button(r.enabled ? "Disable "+r.package:"Enable "+r.package,"toggleRate",i,link:true)
+                }
+                button("Add duration","newRate",link:true)
+            }
+            if !listing.timed {
+                field("Price before tax · BIF","price");field("Unit (e.g. hour, bag)","unit");field("Discount per unit · FBu","discount");field("Taxes · %","rate")
+            }
             toggle("Available","availability",listing.available);toggle("Listing enabled","publish",listing.enabled)
             button("Save listing","saveListing")
         case "details":
             let (seller,item)=market.visible[selected],provider=market.members[seller].profile
             hero(item.name,provider.name+" · "+provider.area)
-            note(provider.reputation)
+            saves(seller)
+            row("Shop reviews",market.reputation(seller),"reviews",seller)
+            note("Service · "+market.stars(seller,item:item.id).label)
             if let photo=item.photo{b.append(Block("photos","","","",[photo.file]))}
             card(item.summary,item.details)
-            card(price(item.total),"Subtotal "+price(item.price)+" · Taxes "+item.percent+"%  "+price(item.tax))
-            calendar(provider)
-            if seller==market.current {note("Your listing · Edit in Shop owner")} else if item.available && !provider.days.isEmpty {button("Simulate purchase","purchase")}else{note("Unavailable")}
+            if item.timed {
+                note("Choose a duration · Starting totals use today’s date")
+                for (i,r) in item.activeRates.enumerated(){
+                    row((pricingID==r.id ? "✓ ":"")+r.title,r.display()+"\n"+r.detail,"selectDuration",i)
+                }
+            }else {card(price(item.total),"Subtotal "+price(item.net)+" · Taxes "+item.percent+"%  "+price(item.tax))}
+            calendar(provider,seller)
+            if seller==market.current {note("Your listing · Edit in Shop owner")} else if item.bookable && (item.service ? !provider.days.isEmpty:item.remaining>0) {button(item.service ? "Book a slot":"Add to cart","purchase")}else{note("Unavailable")}
         case "historyBills":
             hero("History & invoices","All purchases on this device")
-            if market.purchases.isEmpty {note("No purchases yet.")}
-            for (i,r) in market.purchases.enumerated(){row(r.item,r.outcome+"\n"+r.provider+" · "+r.area+"\n"+Days.text(r.date)+" · "+price(r.total)+"\n"+(r.sample ? "Sample · ":"")+(r.issued ? "Invoice "+r.title:"No invoice issued"),"invoice",i)}
+            if market.purchases.isEmpty {note("No purchases yet. Browse the Buyer tab to get started.")}
+            for (i,r) in market.purchases.enumerated(){row(r.item,r.outcome+"\n"+r.provider+" · "+r.area+"\n"+Days.text(r.date)+" · "+price(r.total)+"\n"+(r.sample ? "Sample · ":"")+(r.issued ? "Document available":"No document issued"),"invoice",i)}
         case "invoice":
             if let r=invoice {
-                hero(r.issued ? "Invoice "+r.title:"Purchase",Days.text(r.date))
+                hero("Purchase",Days.text(r.date))
                 card(r.item,r.provider+" · "+r.area+" · "+r.outcome)
                 card(price(r.total),r.cancelled==true ? "No charge":"Subtotal "+price(r.amount)+"\nTax "+price(r.tax))
-                if r.issued {button("Download invoice · PDF","pdf")} else {note("No invoice issued.")}
+                if market.eligible(r){button(r.review==nil ? "Rate purchase":"Edit rating","rating")}
+                if market.members.indices.contains(r.seller){button("Shop reviews","reviews",r.seller,link:true)}
+                if r.issued {button("View document","historyDocument")} else {note("No document issued.")}
             }
+        case "rating":
+            if let r=invoice {
+                hero("Verified rating",r.provider+" · "+r.item)
+                let labels=(1...5).map{"\($0) ★"}
+                choice("Shop","stars",labels,rating-1);choice("Service or item","serviceStars",labels,serviceRating-1)
+                field("Review (optional)","review")
+                if let p=reviewPhoto {b.append(Block("photos","","","removePhoto",[p.file]))}
+                else {b.append(Block("tools","","","listing"))}
+                note("Public review · Editable for \(RankingConfig.editDays) days")
+                button("Save rating","saveReview")
+            }
+        case "favorites":
+            hero("Favorites","Saved and bookmarked shops")
+            if market.saved.isEmpty {note("Save a shop from a listing.")}
+            for id in market.saved {
+                row(market.members[id].profile.name,market.reputation(id),"reviews",id)
+                saves(id);button("Ask again","again",id)
+            }
+        case "reviews":
+            let stats=market.stars(reviewedShop),provider=market.members[reviewedShop].profile
+            hero(provider.name,market.reputation(reviewedShop))
+            for i in (1...5).reversed(){note("\(i) ★   ·   \(stats.buckets[i-1])")}
+            if stats.count==0 {note("No ratings yet. Reviews appear after a completed purchase.")}
+            saves(reviewedShop)
+            for (i,r) in market.records.enumerated() where r.seller==reviewedShop {
+                guard let review=r.review else{continue}
+                card("Shop \(review.shop) ★ · Service \(review.service) ★","Verified · "+Days.text(review.written)+"\n"+review.text)
+                if let p=review.photo{b.append(Block("photos","","","",[p.file]))}
+                if let reply=review.reply{card("Owner",reply)}
+                else if reviewedShop==market.current {field("Public reply","reply"+String(i));button("Reply once","ownerReply",i)}
+                if r.buyer != market.current {
+                    if review.flags[market.current] != nil {note("Reported · Local demo")}
+                    else {button("Report fake review","flagFake",i,link:true);button("Report abuse","flagAbuse",i,link:true)}
+                }
+            }
+            calendar(provider,reviewedShop)
         case "reports":
             let r=market.report(period,sales:sales)
             hero("Reports",r.label)
             choice("","sales",["Spending","Sales"],sales ? 1:0)
             b.append(Block("period","Period",Days.filters[period],"period",Days.filters,period))
+            if sales {
+                note("Completed orders")
+                for row in WalletService.sales(market,range:r.range).rows {
+                    b.append(Block("metric",row.0,WalletService.money(row.1)))
+                }
+                note("Net billed sales")
+            }
             card(price(r.total),"Before tax "+price(r.amount)+"\nTaxes "+price(r.tax)+"\n\(r.entries.count) "+(r.entries.count==1 ? "transaction":"transactions"))
+            note("Withholding · "+price(r.withholding))
             if r.entries.contains(where:{$0.sample}){note("Includes demo transactions.")}
+            if r.entries.isEmpty {note("Choose another period or activity to see transactions.")}
             card("AI suggested",market.insight(period,sales:sales))
             for (key,sum) in r.breakdown {card(key,price(sum))}
             b.append(Block("disabled","Download · Coming Soon"))
@@ -318,6 +708,8 @@ private struct Screen: Codable {
     }
 }
 private struct Display: Encodable {
+    let restoreOffset:Int?,progress:Bool,orderPage:String,alerts:[OrderNotice]
+    let unread:Int
     let state:Desk
     let tabs:[String]
     let tab:Int
@@ -327,6 +719,7 @@ private struct Display: Encodable {
     let back:String
     let route:String
     let invoice:[String]
+    let dueAmount:Int
     let session:String
     let storage:String
 }
@@ -336,17 +729,283 @@ public func hafi(_ state: UnsafePointer<CChar>, _ action: UnsafePointer<CChar>, 
     let data=Data(String(cString:state).utf8), key=String(cString:action)
     let dec=JSONDecoder(), enc=JSONEncoder()
     var ui:Screen
+    var notices=0,viewer = -1
     if key=="start" {
-        ui=Screen(market:(try? dec.decode(Market.self,from:data)) ?? Market(old:try? dec.decode(Desk.self,from:data)))
-        ui.market.installSeeds()
+        if data.isEmpty {ui=Screen(market:Market())}
+        else if let saved=try? dec.decode(Market.self,from:data){ui=Screen(market:saved)}
+        else if let older=try? dec.decode(Desk.self,from:data){ui=Screen(market:Market(old:older))}
+        else {return nil} // Leave unreadable data intact so a retry cannot overwrite it.
+        ui.market.installSeeds();ui.market.installOrderSamples();OrderService.reconcile(&ui.market)
     } else {
         guard let prior=try? dec.decode(Screen.self,from:data) else{return nil}
         ui=prior
+        notices=ui.market.orderNotices.count
+        if ui.signed {viewer=ui.market.current}
+        OrderService.reconcile(&ui.market)
         let input=(try? dec.decode([String:String].self,from:Data(String(cString:field).utf8))) ?? [:]
-        ui.perform(key,Int(number),input)
+        ui.navigate(key,Int(number),input)
     }
     guard let session=try? enc.encode(ui),let store=try? enc.encode(ui.market) else{return nil}
-    let model=Display(state:ui.core,tabs:ui.core.tabs,tab:ui.tab,blocks:ui.blocks,message:ui.core.message,signed:ui.signed,back:ui.back,route:ui.page,invoice:ui.page=="invoice" ? ui.invoice?.invoiceLines ?? []:[],session:String(decoding:session,as:UTF8.self),storage:String(decoding:store,as:UTF8.self))
+    let alerts=ui.signed && viewer==ui.market.current && ui.market.me.notifications ? ui.market.orderNotices.prefix(max(0,ui.market.orderNotices.count-notices)).filter{$0.user==viewer}:[]
+    let model=Display(restoreOffset:ui.restoreOffset,progress:ui.page=="orders" && ui.flow.page=="processing",orderPage:ui.page=="orders" ? ui.flow.page:"",alerts:alerts,unread:ui.signed ? ChatService.unread(ui.market):0,state:ui.core,tabs:ui.core.tabs,tab:ui.tab,blocks:ui.blocks,message:ui.core.message,signed:ui.signed,back:ui.back,route:ui.page,invoice:ui.pdf,dueAmount:ui.bill?.amount ?? 0,session:String(decoding:session,as:UTF8.self),storage:String(decoding:store,as:UTF8.self))
     guard let bytes=try? enc.encode(model) else{return nil}
     return strdup(String(decoding:bytes,as:UTF8.self))
+}
+
+
+private extension Screen {
+    var bill:Bill? {
+        guard signed,let b=InvoiceService.get(market,billID) else{return nil}
+        return InvoiceService.refreshed(market,b)
+    }
+    var billList:[Bill] {InvoiceService.list(market,sales:billingSales,filter:billFilters)}
+    var sellerIDs:[Int] {Array(Set(InvoiceService.list(market,sales:false).map{$0.seller})).sorted()}
+    var pdf:[String] {
+        guard page=="document",let b=bill,b.issued != nil else{return []}
+        return [b.fileName,DocumentPDF.render(b,french:billFrench).base64EncodedString()]
+    }
+    mutating func showBill(_ id:String){
+        guard let b=InvoiceService.get(market,id) else{error="Document unavailable.";return}
+        billID=id;page="document";let display=InvoiceService.refreshed(market,b)
+        billFrench=display.french;paymentMethod=display.method
+        draft=["terms":display.terms,"withholding":"0"]
+        due=nil
+    }
+    mutating func checkLink(_ link:String){
+        guard let found=InvoiceService.verify(market,link) else{error="No matching issued document for this account on this device.";page="documents";return}
+        billingSales=found.seller==market.current;buyer = !billingSales
+        showBill(found.id);verified=found.id
+    }
+    mutating func handleDocument(_ k:String,_ index:Int,_ inputs:[String:String])->Bool {
+        guard signed else{return false}
+        switch k {
+        case "verifyLink":checkLink(inputs["result"] ?? "")
+        case "listBills":
+            page="documents";billingSales = !buyer;billFilters=BillFilter();draft=[:];verified=""
+        case "documents":page="documents";draft=[:]
+        case "billStatus":billFilters.status=index
+        case "billSeller":billFilters.seller=index==0 ? nil:sellerIDs[index-1]
+        case "dateFrom":billFilters.from=index==0 ? nil:index
+        case "dateThrough":billFilters.through=index==0 ? nil:index
+        case "clearDates":billFilters=BillFilter()
+        case "showDocument":if billList.indices.contains(index){showBill(billList[index].id)}
+        case "historyDocument":
+            if let r=invoice,let b=market.issuedDocument(r){
+                billingSales=false;billFilters=BillFilter();showBill(b.id)
+            }
+        case "createDocument":page="unbilled"
+        case "draftOrder":
+            let orders=InvoiceService.unbilled(market)
+            if orders.indices.contains(index),let id=InvoiceService.manual(&market,order:orders[index].id){showBill(id)}
+        case "billRef":
+            if let b=bill,let order=market.linkedOrder(b) {openFlow(order)}
+            else {page="orderRef"}
+        case "document":page="document"
+        case "billLanguage":billFrench=index==1
+        case "method":paymentMethod=PayMethod(rawValue:index) ?? .cash
+        case "due":due=index==0 ? nil:index
+        case "issue":
+            let raw=draft["withholding"] ?? ""
+            guard InvoiceService.issue(&market,billID,method:paymentMethod,due:due,withholding:raw.isEmpty ? 0:Int(raw) ?? -1,terms:draft["terms"]) else{error="Check the due date and withholding amount.";return true}
+            draft=[:]
+        case "partialPayment","payInFull":
+            let amount=k=="payInFull" ? bill?.balance ?? 0:Int(draft["received"] ?? "") ?? 0
+            if InvoiceService.pay(&market,billID,amount:amount,method:paymentMethod){draft=[:]}
+            else {error="Enter an amount greater than zero up to the balance due."}
+        case "credit":
+            if let note=InvoiceService.credit(&market,billID){showBill(note)}
+        case "related":
+            if let id=bill?.original ?? market.documents.first(where:{$0.original==billID})?.id {showBill(id)}
+        case "problem":
+            if let room=InvoiceService.problem(&market,billID){thread=room;chatOrigin="document";page="chat";draft=[:];ChatService.markRead(&market,room)}
+            else {error="Messaging blocked or document unavailable."}
+        default:return false
+        }
+        return true
+    }
+    func documentBlocks()->[Block] {
+        var blocks=[Block]()
+        func note(_ s:String){blocks.append(Block("note",s))}
+        func card(_ title:String,_ detail:String){blocks.append(Block("card",title,detail))}
+        func button(_ name:String,_ action:String,primary:Bool=false){blocks.append(Block(primary ? "button":"link",name,"",action))}
+        func field(_ name:String,_ key:String){blocks.append(Block("field",name,draft[key] ?? "",key))}
+        func menu(_ name:String,_ key:String,_ labels:[String],_ selected:Int){
+            blocks.append(Block("period",name,labels[selected],key,labels,selected))
+        }
+        func datePicker(_ name:String,_ key:String,_ day:Int?){
+            blocks.append(Block("date",name,day.map{Days.text($0)} ?? "Optional",key,[],day ?? 0))
+        }
+        if page=="documents" {
+            blocks.append(Block("hero","Invoices",billingSales ? "Shop documents":"Your invoices & receipts"))
+            menu("Status","billStatus",BillFilter.names,billFilters.status)
+            if !billingSales {
+                let sellers=sellerIDs
+                let selected=billFilters.seller.flatMap{sellers.firstIndex(of:$0)}.map{$0+1} ?? 0
+                menu("Seller","billSeller",["All sellers"]+sellers.map{market.members[$0].profile.name},selected)
+            }
+            datePicker("From","dateFrom",billFilters.from);datePicker("Through","dateThrough",billFilters.through)
+            if billFilters.from != nil || billFilters.through != nil || billFilters.seller != nil || billFilters.status != 0 {button("Reset filters","clearDates")}
+            if billingSales{button("Create from completed order","createDocument",primary:true)}
+            let bills=billList
+            if bills.isEmpty {note("No matching documents. Reset filters or check back after an order is paid.")}
+            for (i,b) in bills.enumerated(){
+                let label=billingSales ? b.customer.name:b.vendor.shop
+                let detail=b.kind.label(false)+" · "+b.state.label(false)+"\n"+(b.number ?? b.ref(false))+"\n"+Days.text(b.date)+" · "+b.money(b.total)
+                blocks.append(Block("row",label,detail,"showDocument",[],i))
+            }
+        }else if page=="unbilled"{
+            blocks.append(Block("hero","Completed orders","Choose an order to prepare a draft."))
+            let orders=InvoiceService.unbilled(market)
+            if orders.isEmpty{note("No unbilled orders. Complete an order first.")}
+            for (i,r) in orders.enumerated(){
+                blocks.append(Block("row",r.item,market.members[r.buyer].fullName+" · "+Days.text(r.date),"draftOrder",[],i))
+            }
+        }else if let b=bill {
+            let fr=billFrench
+            func t(_ en:String,_ french:String)->String {fr ? french:en}
+            if page=="orderRef" {
+                blocks.append(Block("hero",b.ref(fr),b.reference))
+                if let r=market.members[b.buyer].desk.orders.first(where:{$0.key==b.reference}){
+                    card(r.label,r.area+" · "+core.times[r.due])
+                }else if let order=market.records.first(where:{$0.id==b.reference}){
+                    card(order.item,Days.text(order.date)+" · "+order.outcome)
+                }
+                card(b.vendor.shop,b.customer.name)
+                return blocks
+            }
+            blocks.append(Block("hero",b.kind.label(fr),b.state.label(fr)+" · "+b.money(b.total)))
+            blocks.append(Block("choice","","","billLanguage",["English","Français"],fr ? 1:0))
+            if verified==b.id {note(t("Found in local records","Trouvé dans les documents locaux"))}
+            note((b.number ?? t("Draft","Brouillon"))+" · "+b.localizedDate(b.date,fr))
+            if let date=b.due {note(t("Due","Échéance")+" · "+b.localizedDate(date,fr))}
+            button(b.ref(fr),"billRef")
+            if let number=b.originalNumber {button(number,"related")}
+            if let number=market.documents.first(where:{$0.original==b.id})?.number {button(number,"related")}
+            if b.issued != nil {
+                button(t("Preview PDF","Aperçu PDF"),"previewPDF")
+                button(t("Download PDF","Télécharger le PDF"),"pdf")
+                button(t("Share PDF","Partager le PDF"),"sharePDF")
+                if b.buyer==market.current {button(t("Report a problem","Signaler un problème"),"problem")}
+            }
+            var seller=[b.vendor.shop,b.vendor.name,b.vendor.phone,b.vendor.address]
+            if b.kind == .invoice {seller.append("TIN "+b.vendor.tin+" · "+t("VAT registered","Assujetti à la TVA"))}
+            card(t("Seller","Vendeur"),seller.joined(separator:"\n"))
+            card(t("Buyer","Acheteur"),b.customer.name+"\n"+b.customer.phone+(b.customer.tin.isEmpty ? "":"\nTIN "+b.customer.tin))
+            for line in b.lines {
+                let quantity="\(line.quantity) "+b.unitName(line.unit,fr)+" × "+b.money(line.price)
+                let discount=t("Discount","Remise")+" · "+b.money(line.discount)
+                let tax=t("Tax","Taxe")+" "+TaxConfig.rateLabel(line.rate)+" · "+b.money(line.chargedTax)
+                card(line.name,[quantity,discount,tax,"Total · "+b.money(line.net+line.chargedTax)].joined(separator:"\n"))
+            }
+            card(b.money(b.total),b.summary(fr).map{$0.0+" · "+$0.1}.joined(separator:"\n"))
+            if b.issued != nil {
+                card(b.paymentLabel(fr),b.method.label(fr)+"\n"+t("Paid","Payé")+" · "+b.money(b.paid)+"\n"+t("Balance due","Solde dû")+" · "+b.money(b.balance))
+                for p in b.payments{note(b.localizedDate(p.date,fr)+" · "+p.method.label(fr)+" · "+b.money(p.amount))}
+                if !b.terms.isEmpty {note(b.terms)}
+            }
+            if b.seller==market.current && b.kind != .credit && b.cancelled==nil {
+                if b.issued==nil || b.balance>0 {menu(t("Payment","Paiement"),"method",PayMethod.allCases.map{$0.label(fr)},paymentMethod.rawValue)}
+                if b.issued==nil{
+                    datePicker("Due date","due",due)
+                    field("Withholding tax · FBu","withholding")
+                    field("Notes and terms","terms")
+                    button("Issue","issue",primary:true)
+                }else{
+                    if b.balance>0 {
+                        field("Amount received · FBu","received")
+                        button("Record partial payment","partialPayment")
+                        button("Mark as paid","payInFull",primary:true)
+                    }
+                    if market.trades.contains(where:{$0.bill==b.id}) {note("Manage refunds from the order.")} else {button("Issue Credit Note","credit")}
+                }
+            }
+            if b.kind == .invoice{
+                card(t("Tax authority validation","Validation fiscale")+" · "+(TaxConfig.countries[b.country]?.system ?? ""),t("Registration number · Registration date · Signature\nComing soon","Numéro d’enregistrement · Date d’enregistrement · Signature\nBientôt disponible"))
+            }
+        }else{note("Document unavailable.")}
+        if !error.isEmpty{blocks.insert(Block("error",error),at:min(blocks.count,1))}
+        return blocks
+    }
+}
+
+private extension Screen {
+    mutating func openFlow(_ o:Trade){
+        flow=OrderFlow();flow.show(market,o)
+        page="orders";draft=[:]
+    }
+    mutating func orderAction(_ key:String,_ index:Int,_ input:[String:String])->Bool {
+        if ["ask","history","shop","more","listBills","invoice","verifyLink"].contains(key){returnToOrder=false}
+        let roots=["ordersBuyer":"buyer","ordersSeller":"seller","ordersRider":"rider","ordersCart":"cart","ordersFees":"fees","ordersWallet":"wallet"]
+        if let role=roots[key] {flow=OrderFlow(role);page="orders";draft=[:];return true}
+        if key=="askOrder",let r=core.selected,let o=market.trades.first(where:{$0.ask==r.key && $0.buyer==market.current}) {openFlow(o);return true}
+        if key=="chatOrder",let o=market.trades.first(where:{$0.thread==thread && $0.party(market.current)}) {openFlow(o);return true}
+        if key=="resumeOrder"{page="orders";returnToOrder=false;return true}
+        guard page=="orders" else{return false}
+        for k in ["destination","reason","vehicle","rideFee","deliveryFee","walletPhone"] {if let v=input[k]{flow.fields[k]=v}}
+        if key=="attached",flow.page=="issue",let photo=attachment(input),flow.photos.count<5 {flow.photos.append(photo);return true}
+        if key=="orderTick"{return true}
+        guard key.hasPrefix("o.") else{return false}
+        if let o=flow.order(market) {
+            switch key {
+            case "o.chat":
+                thread=o.thread;chatOrigin="orders";page="chat";draft=[:];ChatService.markRead(&market,thread);return true
+            case "o.bill","o.credit":
+                if let id=key=="o.bill" ? o.bill:o.credit {returnToOrder=true;showBill(id)}
+                return true
+            case "o.rate":
+                if let i=market.purchases.firstIndex(where:{$0.id==o.id}) {
+                    selected=i;returnToOrder=true;page="invoice";perform("rating",0,[:])
+                }
+                return true
+            default:break
+            }
+        }
+        flow.update(&market,key,index)
+        return true
+    }
+}
+
+private extension Screen {
+    mutating func rateAction(_ key:String,_ index:Int,_ input:[String:String])->Bool {
+        guard var d=rateEdit else{return false}
+        d.price=input["ratePrice"] ?? d.price;d.percent=input["rateVAT"] ?? d.percent
+        d.days=input["rateDays"] ?? d.days;d.note=input["rateNote"] ?? d.note
+        d.minimum=input["rateMin"] ?? d.minimum
+        switch key {
+        case "rateType":d.unit=RateUnit.allCases[index]
+        case "rateMode":d.automatic=index==1
+        case "rateOn":d.enabled.toggle()
+        case "rateRemove":listing.rates?.removeAll{$0.id==d.id};page="editor"
+        case "cancelRate":page="editor"
+        case "ratePreview":break
+        case "saveRate":
+            if let issue=d.problem(listing){error=issue}
+            else if let value=d.value {listing.put(value);page="editor"}
+        default:return false
+        }
+        rateEdit=page=="rateEditor" ? d:nil
+        return true
+    }
+    func rateBlocks()->[Block] {
+        guard let d=rateEdit else{return []}
+        let units=RateUnit.allCases.map{$0.rawValue.capitalized}
+        var b=[Block("hero","Duration price","One rate per duration")]
+        if !error.isEmpty {b.append(Block("error",error))}
+        b.append(Block("period","Duration",d.unit.rawValue.capitalized,"rateType",units,RateUnit.allCases.firstIndex(of:d.unit) ?? 0))
+        if d.unit == .day {b.append(Block("field","Days per package",d.days,"rateDays"))}
+        if d.unit != .hour {
+            b.append(Block("choice","Pricing","","rateMode",["Manual price","Auto calculate"],d.automatic ? 1:0))
+        }
+        if d.automatic && d.unit != .hour {b.append(Block("note","Daily rate × actual calendar days. Preview uses today’s date."))}
+        b.append(Block("field",d.automatic && d.unit != .hour ? "Daily price · FBu":"Price · FBu",d.price,"ratePrice"))
+        b.append(Block("field","VAT · %",d.percent,"rateVAT"))
+        b.append(Block("field","Minimum units (default 1)",d.minimum,"rateMin"))
+        b.append(Block("field","Short note (optional)",d.note,"rateNote"))
+        b.append(Block("switch","Available to book","","rateOn",[],d.enabled ? 1:0))
+        b.append(Block("link","Calculate preview","","ratePreview"))
+        if let rate=d.value {b.append(Block("card",rate.display(),rate.detail))}
+        b.append(Block("button","Save duration","","saveRate"))
+        if listing.rates?.contains(where:{$0.id==d.id})==true {b.append(Block("link","Remove duration","","rateRemove"))}
+        return b
+    }
 }

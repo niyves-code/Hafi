@@ -41,7 +41,7 @@ public final class MainActivity extends Activity {
     TextView txt(String s,float size,int color,boolean bold){
         TextView v=new TextView(this);v.setText(s);v.setTextColor(color);v.setTextSize(size);
         v.setTypeface(Typeface.create(bold?"sans-serif-medium":"sans-serif",Typeface.NORMAL));
-        v.setGravity(Gravity.CENTER_VERTICAL); v.setIncludeFontPadding(false); return v;
+        v.setGravity(Gravity.CENTER_VERTICAL); v.setIncludeFontPadding(true); return v;
     }
     void weight(LinearLayout parent,View child,int left){
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,WRAP,1);p.leftMargin=dp(left);parent.addView(child,p);
@@ -62,11 +62,11 @@ public final class MainActivity extends Activity {
         super.onCreate(b);
         getWindow().setStatusBarColor(PAPER); getWindow().setNavigationBarColor(WHITE);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        saved=getPreferences(0).getString("market1",getPreferences(0).getString("desk",""));
+        pendingLink=getIntent().getDataString();pendingNotice=getIntent().getStringExtra("notice");
         splash();
     }
     final java.util.Map<String,EditText> fields=new java.util.LinkedHashMap<>();
-    String[] pendingInvoice;
+    byte[] pendingInvoice;
     void splash(){
         LinearLayout wrap=row(true);wrap.setGravity(Gravity.CENTER);
         wrap.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff095949,0xff062929}));
@@ -99,6 +99,63 @@ public final class MainActivity extends Activity {
         spec.clearPassword();
         return android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP);
     }
+    static final int NOTE=58;
+    android.media.MediaRecorder recorder;
+    android.media.MediaPlayer playing;
+    String noteName;
+    android.app.AlertDialog recording;
+    void stopPlaying(){
+        if(playing!=null){playing.release();playing=null;}
+    }
+    void finishNote(boolean send){
+        if(recorder==null)return;
+        boolean saved=false;
+        try{recorder.stop();saved=true;}catch(RuntimeException e){if(send)notice("Record a longer note.");}
+        recorder.release();recorder=null;
+        if(recording!=null)recording.dismiss();
+        if(send&&saved){extra.put("result",noteName);apply("voiceNote",0);}
+        else deleteFile(noteName);
+    }
+    void recordNote(){
+        stopPlaying();
+        if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},NOTE);return;
+        }
+        try {
+            noteName=java.util.UUID.randomUUID().toString()+".m4a";
+            recorder=new android.media.MediaRecorder();
+            recorder.setAudioSource(android.media.MediaRecorder.AudioSource.MIC);
+            recorder.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4);
+            recorder.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC);
+            recorder.setOutputFile(getFileStreamPath(noteName).getPath());
+            recorder.prepare();recorder.start();
+            recording=new android.app.AlertDialog.Builder(this).setTitle("Recording voice note")
+                .setMessage("Up to 60 seconds. Tap Send to finish.")
+                .setPositiveButton("Send",(d,n)->finishNote(true))
+                .setNegativeButton("Discard",(d,n)->finishNote(false))
+                .setOnCancelListener(d->finishNote(false)).show();
+            final String active=noteName;
+            scroll.postDelayed(()->{if(recorder!=null&&active.equals(noteName)){
+                finishNote(false);notice("Recording limit reached. Try a shorter voice note.");
+            }},60000);
+        }catch(Exception e){finishNote(false);notice("Microphone unavailable. Type a message instead.");}
+    }
+    void playNote(int index){
+        if(playing!=null){stopPlaying();return;}
+        JSONArray blocks=view.optJSONArray("blocks");
+        for(int i=0;i<blocks.length();i++){
+            JSONObject block=blocks.optJSONObject(i);String kind=block.optString("kind");
+            if(!kind.equals("chatTools")&&!kind.equals("audioFiles"))continue;
+            String file=block.optJSONArray("items").optString(index);
+            try {
+                playing=new android.media.MediaPlayer();
+                playing.setDataSource(getFileStreamPath(file).getPath());
+                playing.setOnCompletionListener(p->stopPlaying());playing.prepare();playing.start();
+            }catch(Exception e){stopPlaying();notice("Couldn’t play this note.");}
+            return;
+        }
+    }
+    @Override protected void onStop(){finishNote(false);stopPlaying();super.onStop();}
     static final int VOICE=51,CAMERA=52,LOCATION=53,IMAGE=54;
     final java.util.Map<String,String> extra=new java.util.HashMap<>();
     android.location.LocationListener fix;
@@ -123,6 +180,12 @@ public final class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
         super.onRequestPermissionsResult(code,permissions,results);
+        if(code==97){notice(results.length>0 && results[0]==0?"Device alerts enabled.":"Notifications remain available in Hafi.");return;}
+        if(code==NOTE){
+            if(results.length>0&&results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED)recordNote();
+            else notice("Microphone denied. Enable access in Settings or type a message.");
+            return;
+        }
         if(results.length>0 && results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED){capture(code);return;}
         notice(code==VOICE?"Microphone denied. Enable it in Settings or type your Ask.":code==CAMERA?"Camera denied. Choose a photo or enable Camera in Settings.":"Location denied. Type an address or enable Location in Settings.");
     }
@@ -162,7 +225,7 @@ public final class MainActivity extends Activity {
         return 0;
     }
     void attach(android.net.Uri uri, Bitmap image)throws Exception {
-        if(pictureCount()>=(view.optString("route").equals("editor")?1:5)){notice("Photo limit reached.");return;}
+        if(!view.optString("route").equals("chat") && pictureCount()>=(view.optString("route").equals("core")||view.optString("orderPage").equals("issue")?5:1)){notice("Photo limit reached.");return;}
         if(uri!=null) {
             ImageDecoder.Source source=ImageDecoder.createSource(getContentResolver(),uri);
             image=ImageDecoder.decodeBitmap(source,(decoder,info,src)->{
@@ -203,10 +266,68 @@ public final class MainActivity extends Activity {
             }
         }catch(Exception e){notice("Couldn’t read that input. Please try again.");}
     }
-    void exportInvoice() {
-        JSONArray arr=view.optJSONArray("invoice");if(arr==null||arr.length()==0)return;
-        pendingInvoice=new String[arr.length()];for(int i=0;i<arr.length();i++)pendingInvoice[i]=arr.optString(i);
-        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf").putExtra(Intent.EXTRA_TITLE,pendingInvoice[1]+".pdf"),42);
+    String pendingLink,pendingNotice;
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        pendingLink=intent.getDataString();pendingNotice=intent.getStringExtra("notice");
+        verifyPending();
+    }
+    void verifyPending(){
+        if(view==null || !view.optBoolean("signed") || view.optBoolean("progress"))return;
+        if(pendingNotice!=null){
+            extra.put("result",pendingNotice);pendingNotice=null;apply("noticeOrder",0);return;
+        }
+        if(pendingLink==null)return;
+        String link=pendingLink;pendingLink=null;
+        if(!link.matches("hafi://verify/[0-9a-fA-F-]{36}")){notice("Invalid document link.");return;}
+        extra.put("result",link);apply("verifyLink",0);
+    }
+    void exportInvoice(String action) {
+        JSONArray arr=view.optJSONArray("invoice");
+        if(arr==null||arr.length()!=2)return;
+        byte[] content=android.util.Base64.decode(arr.optString(1),android.util.Base64.NO_WRAP);
+        String name=arr.optString(0);
+        try{
+            if(action.equals("pdf")){
+                pendingInvoice=content;
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf").putExtra(Intent.EXTRA_TITLE,name),42);
+                return;
+            }
+            android.net.Uri uri=DocumentProvider.prepare(this,name,content);
+            if(action.equals("sharePDF")){
+                Intent send=new Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM,uri);
+                send.setClipData(ClipData.newRawUri(name,uri));
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(send,name));
+                return;
+            }
+            try(android.os.ParcelFileDescriptor fd=getContentResolver().openFileDescriptor(uri,"r");
+                android.graphics.pdf.PdfRenderer renderer=new android.graphics.pdf.PdfRenderer(fd);
+                android.graphics.pdf.PdfRenderer.Page page=renderer.openPage(0)){
+                int width=Math.min(1560,getResources().getDisplayMetrics().widthPixels);
+                int height=(int)((double)page.getHeight()/page.getWidth()*width);
+                Bitmap bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+                bitmap.eraseColor(WHITE);
+                page.render(bitmap,null,null,android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                ScrollView paper=new ScrollView(this);
+                ImageView pageView=new ImageView(this);
+                pageView.setImageBitmap(bitmap);pageView.setAdjustViewBounds(true);
+                paper.addView(pageView,MATCH,WRAP);
+                new android.app.AlertDialog.Builder(this).setView(paper).setPositiveButton("Done",null).show();
+            }
+        }catch(Exception e){notice("Could not open the document. Try downloading it.");}
+    }
+    void chooseDay(String action,int current){
+        java.util.TimeZone utc=java.util.TimeZone.getTimeZone("UTC");
+        java.util.Calendar day=java.util.Calendar.getInstance(utc);
+        day.setTimeInMillis(current==0?System.currentTimeMillis()+7200000L:current*86400000L);
+        android.app.DatePickerDialog pick=new android.app.DatePickerDialog(this,(picker,y,m,d)->{
+            java.util.Calendar value=java.util.Calendar.getInstance(utc);
+            value.clear();value.set(y,m,d);
+            apply(action,(int)(value.getTimeInMillis()/86400000L));
+        },day.get(java.util.Calendar.YEAR),day.get(java.util.Calendar.MONTH),day.get(java.util.Calendar.DAY_OF_MONTH));
+        pick.setButton(android.content.DialogInterface.BUTTON_NEUTRAL,"Clear",(dialog,n)->apply(action,0));
+        pick.show();
     }
     @Override protected void onActivityResult(int code,int result,Intent info){
         super.onActivityResult(code,result,info);
@@ -216,22 +337,45 @@ public final class MainActivity extends Activity {
             return;
         }
         if(code!=42||result!=RESULT_OK||info==null||pendingInvoice==null)return;
-        android.graphics.pdf.PdfDocument pdf=new android.graphics.pdf.PdfDocument();
         try(java.io.OutputStream out=getContentResolver().openOutputStream(info.getData())){
-            android.graphics.pdf.PdfDocument.Page pg=pdf.startPage(new android.graphics.pdf.PdfDocument.PageInfo.Builder(595,842,1).create());
-            Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);p.setColor(GREEN);
-            for(int i=0;i<pendingInvoice.length;i++){
-                String line=pendingInvoice[i];p.setTextSize(i==0||i==8?22:16);
-                int end=p.breakText(line,true,500,null);
-                pg.getCanvas().drawText(line.substring(0,end),44,65+i*70,p);
-                if(end<line.length())pg.getCanvas().drawText(line.substring(end),44,90+i*70,p);
-            }
-            pdf.finishPage(pg);pdf.writeTo(out);
-            Toast.makeText(this,"Invoice saved",Toast.LENGTH_SHORT).show();
-        } catch(Exception e){Toast.makeText(this,"Could not save PDF",Toast.LENGTH_SHORT).show();}
-        finally{pdf.close();pendingInvoice=null;}
+            out.write(pendingInvoice);notice("Invoice saved");
+        }catch(Exception e){
+            new android.app.AlertDialog.Builder(this).setMessage("Could not save PDF.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Try again",(d,n)->exportInvoice("pdf")).show();
+        }
+        finally{pendingInvoice=null;}
+    }
+    private final android.os.Handler clock=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable reconcileOrders=new Runnable(){
+        public void run(){
+            if(view!=null && java.util.Arrays.asList("queue","detail").contains(view.optString("orderPage")))apply("orderTick",0);
+            clock.postDelayed(this,20000);
+        }
+    };
+    @Override protected void onResume(){super.onResume();clock.post(reconcileOrders);}
+    @Override protected void onPause(){clock.removeCallbacks(reconcileOrders);super.onPause();}
+    void publishOrders(JSONArray notices){
+        if(notices==null || notices.length()==0)return;
+        if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=0)return;
+        android.app.NotificationManager manager=getSystemService(android.app.NotificationManager.class);
+        manager.createNotificationChannel(new android.app.NotificationChannel("orders","Order updates",android.app.NotificationManager.IMPORTANCE_DEFAULT));
+        for(int n=0;n<notices.length();n++){
+            JSONObject notice=notices.optJSONObject(n);
+            if(notice==null)continue;
+            String id=notice.optString("id");
+            Intent target=new Intent(this,MainActivity.class).putExtra("notice",id);
+            android.app.PendingIntent open=android.app.PendingIntent.getActivity(this,id.hashCode(),target,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT|android.app.PendingIntent.FLAG_IMMUTABLE);
+            android.app.Notification notification=new android.app.Notification.Builder(this,"orders")
+                .setSmallIcon(android.R.drawable.stat_notify_more).setContentTitle("Hafi · Order update")
+                .setContentText(notice.optString("message")).setContentIntent(open).setAutoCancel(true).build();
+            manager.notify((int)System.currentTimeMillis()+n,notification);
+        }
     }
     void act(String key,int i) {
+        if(view!=null && view.optBoolean("progress"))return;
+        if(key.equals("note")){recordNote();return;}
+        if(key.equals("playVoice")){playNote(i);return;}
         if(key.equals("voice")){language=i;capture(VOICE);return;}
         if(key.equals("camera")){capture(CAMERA);return;}
         if(key.equals("image")){capture(IMAGE);return;}
@@ -240,13 +384,34 @@ public final class MainActivity extends Activity {
             getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Hafi",view.optString("message")));
             return;
         }
-        if(key.equals("pdf")){exportInvoice();return;}
+        if(key.equals("pdf")||key.equals("previewPDF")||key.equals("sharePDF")){exportInvoice(key);return;}
+        if(key.equals("issue")||key.equals("credit")||key.equals("partialPayment")||key.equals("payInFull")){
+            boolean credit=key.equals("credit"),issue=key.equals("issue");
+            String msg=credit?"Cancel this document and reverse its full amount? Refunds are handled separately.":issue?"Issuing assigns a permanent number and locks the contents.":"Record this payment against the balance due?";
+            if(issue){
+                try{
+                    String value=fields.get("withholding").getText().toString();
+                    long tax=value.isEmpty()?0:Long.parseLong(value);
+                    long balance=view.optLong("dueAmount")-tax;
+                    if(tax<0||balance<0){notice("Check the withholding amount.");return;}
+                    msg+="\nAmount due · "+String.format(java.util.Locale.US,"%,d",balance).replace(',',' ')+" FBu";
+                }catch(Exception e){notice("Check the withholding amount.");return;}
+            }
+            new android.app.AlertDialog.Builder(this).setMessage(msg).setNegativeButton("Cancel",null)
+                .setPositiveButton(credit?"Issue Credit Note":issue?"Issue":"Record payment",(d,n)->apply(key,i)).show();return;
+        }
         if(key.equals("social")){Toast.makeText(this,"Social sign-in is coming soon",Toast.LENGTH_SHORT).show();return;}
-        if(key.equals("purchase")||key.equals("remove")){
-            boolean buy=key.equals("purchase");
-            new android.app.AlertDialog.Builder(this).setTitle(buy?"Record demo purchase?":"Remove this listing?")
-                .setMessage(buy?"No money will move.":"This item will be removed from your shop.")
-                .setNegativeButton("Cancel",null).setPositiveButton(buy?"Record purchase":"Remove",(d,n)->apply(key,i)).show();return;
+        if(key.equals("enablePush")){
+            if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=0)
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},97);
+            else notice("Device alerts enabled.");
+            return;
+        }
+        if(java.util.Arrays.asList("remove","o.approve","o.cancel","o.decline","o.cash","o.confirm","o.dispute").contains(key)){
+            String msg=key.equals("remove")?"Remove this listing?":key.equals("o.confirm")?"Confirm completion and release any held payment?":
+                key.equals("o.cash")?"Confirm you received the cash in person?":key.equals("o.approve")?"Confirm a full refund? Return any cash in person.":key.equals("o.dispute")?"Send this dispute to Hafi support?":"Cancel the order and refund any held payment?";
+            new android.app.AlertDialog.Builder(this).setMessage(msg)
+                .setNegativeButton("Back",null).setPositiveButton("Confirm",(d,n)->apply(key,i)).show();return;
         }
         if(key.equals("authMode")){act(i==0?"signin":"signup",0);return;}
         apply(key,i);
@@ -255,9 +420,11 @@ public final class MainActivity extends Activity {
         stopLocation();
         int offset=scroll==null?0:scroll.getScrollY();
         if(getCurrentFocus()!=null)getSystemService(InputMethodManager.class).hideSoftInputFromWindow(getCurrentFocus().getWindowToken(),0);
-        String old=view==null?"":view.optString("route")+state.optString("page");
+        String old=view==null?"":view.optString("route")+state.optString("page")+view.optString("orderPage");
         try {
+            if(key.equals("start"))saved=getPreferences(0).getString("market1",getPreferences(0).getString("desk",""));
             JSONObject packet=new JSONObject();
+            packet.put("scrollY",String.valueOf(offset));
             if(field!=null)packet.put("core",field.getText().toString());
             for(String k:fields.keySet())if(!k.equals("secret"))packet.put(k,fields.get(k).getText().toString());
             for(String k:extra.keySet())packet.put(k,extra.get(k));extra.clear();
@@ -266,9 +433,55 @@ public final class MainActivity extends Activity {
             state=view.getJSONObject("state");saved=view.getString("session");
             if(view.getBoolean("signed"))getPreferences(0).edit().putString("market1",view.getString("storage")).apply();
             drawScreen();
-            if(old.equals(view.optString("route")+state.optString("page")) && !view.getJSONArray("blocks").toString().contains("\"kind\":\"error\""))
-                scroll.post(()->scroll.scrollTo(0,offset));
-        } catch(Exception e){throw new IllegalStateException(e);}
+            publishOrders(view.optJSONArray("alerts"));
+            if(view.optBoolean("progress")){
+                add(body,new ProgressBar(this),20);
+                body.postDelayed(()->{if(!isDestroyed()&&!isFinishing()&&view.optBoolean("progress"))apply("o.result",0);},900);
+            }
+            if((pendingLink!=null || pendingNotice!=null) && view.optBoolean("signed") && !view.optBoolean("progress")){verifyPending();return;}
+            ScrollView current=scroll;
+            if(view.has("restoreOffset")){
+                int restored=view.optInt("restoreOffset");
+                current.post(()->current.scrollTo(0,restored));
+            } else if(errorView!=null){
+                View target=errorView;
+                current.post(()->current.scrollTo(0,Math.max(0,target.getTop()-dp(14))));
+            } else if(view.optString("route").equals("chat") && fields.containsKey("message") &&
+                java.util.Arrays.asList("openRoom","sendChat","voiceNote","attached","located","o.chat","problem","chat","respondNow","respond").contains(key)){
+                EditText box=fields.get("message");current.post(()->current.scrollTo(0,Math.max(0,box.getTop()-current.getHeight()/2)));
+            } else if(old.equals(view.optString("route")+state.optString("page")+view.optString("orderPage")))
+                current.post(()->current.scrollTo(0,offset));
+        } catch(Exception e){
+            // Only redraw the latest screen on retry. Never replay a payment or a submit.
+            new android.app.AlertDialog.Builder(this).setMessage("Could not open this screen.")
+                .setNegativeButton("Back",(d,n)->onBackPressed())
+                .setPositiveButton("Try again",(d,n)->apply(view==null?"start":"refresh",0)).show();
+        }
+    }
+    View errorView;
+    class MarketScroll extends ScrollView {
+        float downX,downY;
+        boolean pulling;
+        MarketScroll(){super(MainActivity.this);}
+        @Override public boolean dispatchTouchEvent(MotionEvent e){
+            int action=e.getActionMasked();
+            if(action==MotionEvent.ACTION_DOWN){
+                downX=e.getX();downY=e.getY();
+                pulling=!canScrollVertically(-1) && view.optBoolean("signed") && !view.optBoolean("progress");
+            }
+            float dy=e.getY()-downY;
+            if(action==MotionEvent.ACTION_CANCEL || dy < -dp(8) || Math.abs(e.getX()-downX)>dp(32))pulling=false;
+            if(pulling && action==MotionEvent.ACTION_UP && dy>dp(86) && !canScrollVertically(-1)){
+                pulling=false;
+                MotionEvent cancel=MotionEvent.obtain(e);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);super.dispatchTouchEvent(cancel);cancel.recycle();
+                ProgressBar spinner=new ProgressBar(MainActivity.this);
+                body.addView(spinner,0,new LinearLayout.LayoutParams(MATCH,dp(36)));
+                postOnAnimation(()->{if(scroll==this && !isDestroyed())apply("refresh",0);});
+                return true;
+            }
+            return super.dispatchTouchEvent(e);
+        }
     }
     void calendar(JSONObject b)throws JSONException{
         LinearLayout group=row(true);group.setBackground(bg(WHITE,20,0));pad(group,12,13);
@@ -278,7 +491,12 @@ public final class MainActivity extends Activity {
         }
         add(group,head,0);
         int start=b.getInt("index"), length=Integer.parseInt(b.getString("detail"));
-        String days=b.getJSONArray("items").toString();
+        JSONArray flags=b.getJSONArray("items");
+        String days="",busy="";
+        for(int i=0;i<flags.length();i++){
+            String part=flags.optString(i);
+            if(part.startsWith("busy:"))busy=part.substring(5);else days+=part;
+        }
         for(int week=-1;week*7<start+length;week++){
             LinearLayout line=row(false);
             for(int day=0;day<7;day++){
@@ -286,11 +504,19 @@ public final class MainActivity extends Activity {
                 boolean active=valid&&days.contains(""+day);
                 String label=week==-1?new String[]{"M","T","W","T","F","S","S"}[day]:valid?String.valueOf(num):"";
                 TextView cell=pill(label,active?GREEN:MUTED,active?MINT:WHITE,0,32,13);
+                if(week>=0 && valid && num<=busy.length()){
+                    char held=busy.charAt(num-1);
+                    if(held=='2'||held=='1'){
+                        cell.setBackground(bg(held=='2'?0xffd6dadd:0xffffd9a5,12,0));
+                        cell.setContentDescription(label+(held=='2'?" fully booked":" partly booked"));
+                    }
+                }
+                cell.setSingleLine(true);cell.setAutoSizeTextTypeUniformWithConfiguration(10,13,1,2);pad(cell,1,2);
                 weight(line,cell,2);
             }
             add(group,line,4);
         }
-        add(group,txt("Green dates are regular working days",12,GREEN,false),10);
+        add(group,txt("Green · Working     Orange · Partial     Gray · Booked",12,GREEN,false),10);
         add(body,group,15);
     }
     void drawScreen() throws JSONException {
@@ -300,14 +526,23 @@ public final class MainActivity extends Activity {
         TextView logo=pill("➤",GREEN,LIME,0,34,21);logo.setBackground(bg(LIME,24,0));logo.setRotation(-42);
         head.addView(logo,dp(34),dp(34));
         TextView brand=txt("hafi",29,INK,true);brand.setTypeface(Typeface.create("sans-serif-black",0));weight(head,brand,8);
-        TextView demo=txt(en?"DEMO":"DÉMO",11,MUTED,true);pad(demo,12,0);head.addView(demo);
-        if(!view.getString("back").equals("exit") && (!view.getBoolean("signed") || !java.util.Arrays.asList("shop","more","core").contains(view.optString("route")))){
+        if(view.getBoolean("signed")&&!view.optString("route").equals("chat")&&!view.optString("route").equals("chats")){
+            LinearLayout chats=row(false);pad(chats,7,3);chats.setBackground(bg(WHITE,24,0));
+            ImageView icon=new ImageView(this);icon.setImageResource(android.R.drawable.sym_action_chat);icon.setColorFilter(GREEN);
+            chats.addView(icon,dp(25),dp(25));
+            int n=view.optInt("unread");
+            if(n>0)chats.addView(pill(String.valueOf(n),WHITE,0xffb23724,0,21,12),dp(25),dp(23));
+            bind(chats,"chats",0);chats.setContentDescription("Chats, "+n+" unread");head.addView(chats);
+        }
+        boolean compact=getResources().getConfiguration().screenWidthDp<360 || getResources().getConfiguration().fontScale>1.2f;
+        TextView demo=txt(en?"DEMO":"DÉMO",11,MUTED,true);pad(demo,12,0);if(!compact)head.addView(demo);
+        if(!view.getString("back").equals("exit") && (!view.getBoolean("signed") || !java.util.Arrays.asList("shop","more","core").contains(view.optString("route")) || view.optString("route").equals("core") && !state.optString("page").equals("history"))){
             TextView back=pill("‹ Back",GREEN,WHITE,0,38,15);bind(back,"back",0);head.addView(back);
         } else if(view.getBoolean("signed")) {
-        TextView lang=pill(en?"FR":"EN",GREEN,WHITE,0,36,14);bind(lang,"language",0);head.addView(lang,dp(46),dp(36));
+        TextView lang=pill(en?"FR":"EN",GREEN,WHITE,0,36,14);bind(lang,"language",0);lang.setMinWidth(dp(46));head.addView(lang);
         }
         add(root,head,0);
-        scroll=new ScrollView(this);body=row(true);pad(body,18,6);
+        errorView=null;scroll=new MarketScroll();body=row(true);pad(body,18,6);
         scroll.addView(body,MATCH,WRAP);root.addView(scroll,new LinearLayout.LayoutParams(MATCH,0,1));
         JSONArray blocks=view.getJSONArray("blocks");
         for(int j=0;j<blocks.length();j++) render(blocks.getJSONObject(j));
@@ -322,6 +557,7 @@ public final class MainActivity extends Activity {
             cell.setContentDescription(view.getJSONArray("tabs").getString(j));
             cell.addView(new Symbol(j,active),dp(60),dp(32));
             TextView lab=txt(view.getJSONArray("tabs").getString(j),12,active?GREEN:MUTED,true);
+            lab.setSingleLine(true);lab.setAutoSizeTextTypeUniformWithConfiguration(10,12,1,2);
             lab.setGravity(Gravity.CENTER);add(cell,lab,4);
             bind(cell,keys[j],0);weight(nav,cell,0);
         }
@@ -343,9 +579,45 @@ public final class MainActivity extends Activity {
         String k=b.getString("kind"),title=b.getString("title"),detail=b.getString("detail"),a=b.getString("action");
         int index=b.getInt("index");JSONArray opts=b.getJSONArray("items");
         switch(k){
+            case "audioFiles":break;
+            case "bubble":{
+                LinearLayout block=row(true);block.setBackground(bg(index==1?MINT:WHITE,18,0));pad(block,14,11);
+                add(block,txt(title,12,MUTED,true),0);
+                if(!detail.isEmpty())add(block,txt(detail,16,INK,false),6);
+                LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(MATCH,WRAP);
+                params.topMargin=dp(12);if(index==1)params.leftMargin=dp(45);else params.rightMargin=dp(45);
+                body.addView(block,params);break;
+            }
+            case "chatTools":{
+                LinearLayout line=row(false);
+                String[] actions={"image","locate","note"},names={"Photo","Location","Voice note"};
+                for(int i=0;i<3;i++){
+                    TextView button=pill(names[i],GREEN,MINT,0,44,14);bind(button,actions[i],0);weight(line,button,i==0?0:5);
+                }
+                add(body,line,9);break;
+            }
+            case "thread":{
+                LinearLayout thread=row(false),text=row(true);pad(thread,13,14);thread.setBackground(bg(WHITE,17,0));
+                String avatar=opts.optString(0);
+                BitmapFactory.Options settings=new BitmapFactory.Options();settings.inSampleSize=4;
+                Bitmap photo=avatar.isEmpty()?null:BitmapFactory.decodeFile(getFileStreamPath(avatar).getPath(),settings);
+                if(photo==null){
+                    TextView letter=pill(title.isEmpty()?"?":title.substring(0,1),GREEN,MINT,0,44,20);
+                    letter.setBackground(bg(MINT,24,0));thread.addView(letter,dp(44),dp(44));
+                }else{
+                    ImageView icon=new ImageView(this);icon.setImageBitmap(photo);icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    icon.setBackground(bg(MINT,24,0));icon.setClipToOutline(true);thread.addView(icon,dp(44),dp(44));
+                }
+                TextView name=txt(title,16,INK,true);name.setMaxLines(1);TextView preview=txt(detail,14,MUTED,false);preview.setMaxLines(1);
+                name.setEllipsize(android.text.TextUtils.TruncateAt.END);preview.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                add(text,name,0);add(text,preview,5);weight(thread,text,10);
+                LinearLayout when=row(true);add(when,txt(opts.optString(1),11,MUTED,false),0);
+                if(!opts.optString(2).equals("0"))add(when,pill(opts.optString(2),WHITE,GREEN,0,22,12),5);
+                thread.addView(when);bind(thread,a,index);add(body,thread,10);break;
+            }
             case "tools":{
                 LinearLayout line=row(false);
-                if(!a.equals("listing")){
+                if(!a.equals("listing")&&!a.equals("evidence")){
                     TextView mic=pill("Voice",WHITE,GREEN,0,44,14);bind(mic,"voice",index);weight(line,mic,0);
                     String[] languages=new String[opts.length()];for(int i=0;i<opts.length();i++)languages[i]=opts.getString(i);
                     TextView lang=pill(title+" ▾",GREEN,MINT,0,44,13);
@@ -377,17 +649,24 @@ public final class MainActivity extends Activity {
             case "field":{
                 add(body,txt(title,14,INK,true),13);
                 EditText box=new EditText(this);box.setTextSize(16);box.setTextColor(INK);box.setBackground(bg(WHITE,14,BORDER));
-                pad(box,14,12);box.setSingleLine(!a.equals("description")&&!a.equals("askText"));box.setText(detail);
+                pad(box,14,12);boolean multiline=java.util.Arrays.asList("description","askText","review","message","destination","reason","address","addressLine","terms","summary","rateNote").contains(a)||a.startsWith("reply");
+                box.setSingleLine(!multiline);box.setText(detail);
                 if(a.equals("askText")){box.setHint("A ride, rice, an electrician…");box.setMinLines(2);}
                 if(a.equals("address"))box.setHint("Address or "+opts.optString(0));
                 if(a.equals("qty"))box.setHint("1");
+                if(a.equals("walletPhone"))box.setInputType(InputType.TYPE_CLASS_PHONE);
                 if(a.equals("low")||a.equals("high")||a.equals("qty"))box.setInputType(InputType.TYPE_CLASS_NUMBER);
                 box.setContentDescription(title);
                 if(a.equals("secret"))box.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
                 if(a.equals("login")&&view.optString("route").equals("signup"))box.setInputType(InputType.TYPE_CLASS_PHONE);
-                if(a.equals("price")||a.equals("otp"))box.setInputType(InputType.TYPE_CLASS_NUMBER);
-                if(a.equals("rate"))box.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
+                if(a.equals("ratePrice")||a.equals("rateDays")||a.equals("rateMin")||a.equals("priceLow")||a.equals("priceHigh")||a.equals("stock")||a.endsWith("Fee")||a.equals("price")||a.equals("discount")||a.equals("withholding")||a.equals("received")||a.equals("offer")||a.equals("otp"))box.setInputType(InputType.TYPE_CLASS_NUMBER);
+                if(a.equals("rate")||a.equals("rateVAT"))box.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
                 box.setFilters(new InputFilter[]{new InputFilter.LengthFilter(a.equals("description")||a.equals("askText")?600:150)});
+                box.setOnFocusChangeListener((v,active)->{
+                    if(active)v.postDelayed(()->{
+                        if(v.isFocused())v.requestRectangleOnScreen(new Rect(0,0,v.getWidth(),Math.min(v.getHeight()+dp(64),scroll.getHeight())),false);
+                    },280);
+                });
                 fields.put(a,box);add(body,box,6);break;
             }
             case "switch":{
@@ -408,6 +687,10 @@ public final class MainActivity extends Activity {
                 TextView remove=pill("Remove",0xffb22e24,WHITE,BORDER,42,15);bind(remove,"remove",index);weight(manage,remove,8);
                 add(body,manage,6);break;
             }
+            case "date":{
+                TextView date=pill(title+"    "+detail+"    ▾",GREEN,WHITE,BORDER,48,16);
+                date.setOnClickListener(v->chooseDay(a,index));add(body,date,10);break;
+            }
             case "period":{
                 String[] labels=new String[opts.length()];for(int j=0;j<opts.length();j++)labels[j]=opts.getString(j);
                 TextView control=pill(title+"    "+detail+"    ▾",GREEN,WHITE,BORDER,48,16);
@@ -419,9 +702,18 @@ public final class MainActivity extends Activity {
                 TextView off=pill(title,MUTED,0xffe2e5df,0,50,16);off.setEnabled(false);add(body,off,15);break;
             }
 
+            case "metric": {
+                boolean stack=getResources().getConfiguration().fontScale>1.25f;
+                LinearLayout line=row(stack);pad(line,13,12);line.setBackground(bg(WHITE,14,0));
+                TextView label=txt(title,15,INK,false),value=txt(detail,16,GREEN,true);
+                if(stack){add(line,label,0);add(line,value,4);}
+                else{weight(line,label,0);value.setGravity(Gravity.END);weight(line,value,6);}
+                add(body,line,7);break;
+            }
+            case "balance":
             case "hero": {
                 LinearLayout box=row(true);box.setBackground(bg(GREEN,23,0));pad(box,19,18);
-                TextView city=txt("◎  BUJUMBURA",12,LIME,true);city.setLetterSpacing(0.13f);box.addView(city);
+                TextView city=txt(k.equals("balance")?"SELLER WALLET   /   NET BALANCE":"◎  BUJUMBURA",12,LIME,true);city.setLetterSpacing(0.13f);box.addView(city);
                 TextView label=txt(title,29,WHITE,true);label.setTypeface(Typeface.DEFAULT_BOLD);add(box,label,8);
                 add(box,txt(detail,14,MINT,false),6);add(body,box,0);break;
             }
@@ -435,13 +727,14 @@ public final class MainActivity extends Activity {
             }
             case "choice":case "samples":{
                 boolean sample=k.equals("samples");if(!sample&&!title.isEmpty())add(body,txt(title,17,INK,true),16);
-                LinearLayout r=row(false);
+                boolean stack=opts.length()>4 || (opts.length()>2 && (getResources().getConfiguration().fontScale>1.2f || getResources().getConfiguration().screenWidthDp<360));
+                LinearLayout r=row(stack);
                 for(int j=0;j<opts.length();j++){
                     String label=opts.getString(j);
                     boolean sel=j==index||sample&&state.optString("part").equals(label);
                     TextView v=pill(label,GREEN,sel?MINT:WHITE,sel?GREEN:BORDER,sample?38:44,sample?12:14);
-                    v.setMaxLines(1);v.setAutoSizeTextTypeUniformWithConfiguration(10,sample?13:14,1,2);
-                    bind(v,a,j);weight(r,v,j==0?0:6);
+                    bind(v,a,j);v.setSelected(sel);
+                    if(stack)add(r,v,4);else weight(r,v,j==0?0:6);
                 }
                 add(body,r,9);break;
             }
@@ -450,16 +743,23 @@ public final class MainActivity extends Activity {
                 weight(r,txt(title,17,INK,true),0);
                 for(int j=-1;j<=1;j++){
                     TextView v=pill(j<0?"−":j==0?detail:"+",INK,0,0,40,j==0?17:23);
-                    if(j!=0){v.setContentDescription(j<0?"−1":"+1");bind(v,a,j);v.setBackground(bg(j<0?PAPER:MINT,24,0));}
-                    r.addView(v,dp(40),dp(40));
+                    if(j!=0){v.setContentDescription(j<0?"−1":"+1");if(a.equals("o.adjust"))bind(v,j<0?"o.less":"o.more",index);else bind(v,a,j);v.setBackground(bg(j<0?PAPER:MINT,24,0));}
+                    v.setMinWidth(dp(40));r.addView(v,WRAP,WRAP);
                 }
                 add(body,r,14);break;
+            }
+            case "event":{
+                LinearLayout event=row(false);pad(event,10,4);
+                event.addView(pill("✓",GREEN,MINT,0,28,16),dp(28),dp(28));
+                LinearLayout labels=row(true);
+                add(labels,txt(title,16,INK,true),0);add(labels,txt(detail,13,MUTED,false),2);
+                weight(event,labels,12);add(body,event,8);break;
             }
             case "card":case "row":{
                 LinearLayout r=row(false),col=row(true);boolean tap=k.equals("row");
                 r.setBackground(bg(tap?WHITE:MINT,18,0));pad(r,18,17);
                 add(col,txt(title,20,INK,true),0);add(col,txt(detail,14,MUTED,false),6);
-                weight(r,col,0);if(tap){bind(r,a,index);r.addView(txt("›",27,GREEN,true));}add(body,r,14);break;
+                weight(r,col,0);if(tap){if(a.equals("noticeOrder"))r.setOnClickListener(v->{extra.put("result",opts.optString(0));act(a,0);});else bind(r,a,index);r.addView(txt("›",27,GREEN,true));}add(body,r,14);break;
             }
             case "button":case "link":{
                 boolean primary=k.equals("button");
@@ -468,6 +768,7 @@ public final class MainActivity extends Activity {
             }
             default:{
                 TextView v=txt(title,13,k.equals("error")?0xffa12d16:MUTED,false);
+                if(k.equals("error"))errorView=v;
                 v.setGravity(Gravity.CENTER);add(body,v,13);
             }
         }

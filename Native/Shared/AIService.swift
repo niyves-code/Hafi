@@ -52,6 +52,8 @@ enum AIService {
         ("Building materials","cement ciment sima saruji pvc bricks sand sable matofali amatafari isima"),
         ("Groceries","food rice beans flour milk eggs riz haricots lait farine chakula mchele maharage unga umuceri ibiharage amata ifu"),
         ("Beauty","hair salon braiding braids haircut coiffure tresses cheveux nywele imishatsi"),
+        ("Equipment","equipment mixer équipement materiel vifaa"),
+        ("Cleaning","cleaner cleaning nettoyage ménage menage usafi isuku"),
         ("Other","")]
     static let categories=groups.map{$0.0}
     static func clean(_ s:String)->String {
@@ -61,6 +63,7 @@ enum AIService {
         let tokens=Set(clean(s).split(separator:" "))
         if !tokens.isDisjoint(with:["mechanic","mechanics","garage","mecanicien","umukanishi","engine","injini","brake","panne"]){return "Mechanic"}
         if !tokens.isDisjoint(with:["motorbike","moto","car","pikipiki","bagari","voiture","motorcycle"]),!tokens.isDisjoint(with:["fix","repair","fundi","reparer","kutengeneza","gukora"]){return "Mechanic"}
+        if tokens.contains("car") && tokens.contains("rental"){return "Transport"}
         if tokens.contains("pvc"){return "Building materials"}
         if !tokens.isDisjoint(with:["umeme","socket","prise","electricien","umuriro"]){return "Electrical"}
         if !tokens.isDisjoint(with:["taxi","ride","transport","usafiri","gutwara"]){return "Transport"}
@@ -148,6 +151,9 @@ enum AIService {
         let totals=Dictionary(grouping:report.entries,by:{$0.category ?? category($0.item)}).mapValues{$0.reduce(0){$0+$1.total}}
         guard let best=totals.max(by:{$0.value<$1.value}) else{return "No completed transactions this period."}
         var result=(sales ? "Top sales":"Most spent")+" · "+best.key+" ("+Desk().money(best.value)+")."
+        if let booking=report.entries.first(where:{$0.item.contains(" · ") && $0.total>0}){
+            result+=" "+booking.item+" · "+ServiceRate.money(booking.total)+"."
+        }
         if previous.total>0 {
             let percent=Int(((Double(report.total)/Double(previous.total)-1)*100).rounded())
             result+=" Total "+(percent==0 ? "unchanged":"\(abs(percent))% "+(percent>0 ? "higher":"lower"))+" vs. "+previous.label+"."
@@ -161,40 +167,52 @@ struct Match {
     var warning:String?
 }
 extension AIService {
-    static func match(_ draft:AskDraft,offers:[(Int,Provider,Listing)],history:[Record],asks:[Request],today:Int)->[Match] {
+    static func match(_ draft:AskDraft,offers:[(Int,Provider,Listing,Double)],history:[Record],asks:[Request],today:Int,market:Market)->[Match] {
         var result=[Match]()
         let query=Set(clean(draft.query).split(separator:" ").filter{$0.count>=3})
         let prior=history.filter{($0.category ?? category($0.item))==draft.category}
-        for (seller,p,item) in offers where item.enabled {
+        for (seller,p,item,base) in offers where item.enabled {
             let common=query.intersection(clean(item.name).split(separator:" "))
             guard category(item.name)==draft.category, draft.category != "Other" || !common.isEmpty else{continue}
             guard compatible(draft.query,with:item.name,category:draft.category) else{continue}
-            let wait=item.available ? (0..<7).first{p.open(today+$0)} ?? 7 : 7
+            let duration=item.suggestedRate(draft.query,count:draft.count)
+            if item.timed && duration==nil {continue}
+            if draft.query.lowercased().contains("rental") && !item.name.lowercased().contains("rental"){continue}
+            var wait=item.bookable ? (0..<7).first{p.open(today+$0)} ?? 7 : 7
+            if let (rate,n)=duration,item.bookable {
+                let booking=Trade(buyer:market.current,seller:seller,service:true,products:[],listingIDs:[item.id],duration:rate,periods:n)
+                let clock=today==Days.today ? OrderService.now:Double(today*86400)
+                wait=BookingCalendar.slots(market,booking,now:clock).first.map{min(7,$0/24-today)} ?? 7
+            }
             let available=wait==0 ? "Today" : wait==7 ? "Unavailable":Days.text(today+wait)
-            let cost=item.total*draft.count
+            let invoiceLine:BillLine
+            if let (r,n)=duration {
+                guard let line=r.line(item.name,start:(today+wait)*24,count:n) else{continue}
+                invoiceLine=line
+            }else{invoiceLine=BillLine(item,quantity:draft.count)}
+            let cost=invoiceLine.total
             let records=prior.filter{$0.seller==seller}
-            let best=records.first{$0.cancelled != true && ($0.rating ?? 0)>=4}
+            let best=records.first{$0.cancelled != true && ($0.rating ?? 0)>=RankingConfig.good}
             var reasons=[String](), warnings=[String]()
+            if let (r,n)=duration {reasons.append(r.label(n)+" · "+ServiceRate.money(cost)+" including VAT")}
             if let best,let rating=best.rating {
+                if best.item.contains(" · ") {reasons.append(best.item)}
                 reasons.append("You rated \(rating)/5 · \(Days.text(best.date,monthOnly:true)) · paid \(Desk().money(best.total))")
             } else if asks.contains(where:{$0.category==draft.category && $0.quotes.contains(where:{$0.seller==seller})}) {
                 reasons.append("Responded to a past Ask")
             }
             if records.contains(where:{$0.cancelled==true}) {warnings.append("Past order cancelled")}
-            if let rating=records.compactMap({$0.rating}).min(),rating<=2 {warnings.append("You rated \(rating)/5")}
+            if let rating=records.compactMap({$0.rating}).min(),rating<=RankingConfig.bad {warnings.append("You rated \(rating)/5")}
             if wait>0 && !records.isEmpty{warnings.append("Off today")}
             if let high=Int(draft.high),cost>high{warnings.append("Over budget")}
             if wait>0 && wait<7 && draft.urgency<2 && records.isEmpty {warnings.append("Later than requested")}
             let near=clean(draft.address).contains(clean(p.area))
             if near && reasons.isEmpty {reasons.append("Same neighbourhood")}
-            let distance=p.km ?? 5, rating=p.stars ?? 3
-            let pricePenalty=min(5,Double(cost)/20000.0)
-            let timing=Double(wait)*(draft.urgency<2 ? 8:2)
-            var score=rating*2-distance-pricePenalty-timing
-            score += (near ? 2:0)+(best == nil ? 0:3)-Double(warnings.count)*5
-            score += Double(common.count)*6
-            if let min=Int(draft.low),cost<min {score-=1}
-            let q=Quote(shop:p.name,total:cost,minutes:wait*1440,seller:seller,km:p.km,availability:available,tax:item.tax*draft.count,reason:reasons.joined(separator:" · "))
+            typealias C=RankingConfig
+            var score=base-min(C.maxPricePenalty,Double(cost)/C.priceScale)
+            score += (near ? C.sameArea:0)+(best == nil ? 0:C.repeatBuyer)-Double(warnings.count)*C.caution
+            if let min=Int(draft.low),cost<min {score-=C.underMinimum}
+            let q=Quote(shop:p.name,total:cost,minutes:wait*1440,listingID:item.id,duration:duration?.0,periods:duration?.1,seller:seller,km:p.km,availability:available,tax:invoiceLine.tax,reason:reasons.joined(separator:" · "))
             result.append(Match(quote:q,score:score,days:wait,warning:warnings.isEmpty ? nil:warnings.joined(separator:" · ")))
         }
         var seen=Set<Int>()
@@ -219,8 +237,10 @@ extension AIService {
 extension Market {
     func matches(_ draft:AskDraft,today:Int=Days.today)->[Match] {
         guard !draft.query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !draft.photos.isEmpty else{return []}
-        let offers=visible.filter{$0.0 != current}.map{($0.0,members[$0.0].profile,$0.1)}
-        return AIService.match(draft,offers:offers,history:purchases,asks:desk.orders,today:today)
+        let offers=visible.filter{seller,item in
+            seller != current && !ChatService.blocked(self,seller) && (item.service || item.remaining-reserved(item.id,seller:seller)>=draft.count)
+        }.map{($0.0,members[$0.0].profile,$0.1,score($0.0,$0.1,today))}
+        return AIService.match(draft,offers:offers,history:purchases,asks:desk.orders.filter{$0.orderOnly != true},today:today,market:self)
     }
     mutating func submit(_ draft:AskDraft) {
         if draft.photos.count>5 {desk.warning="Choose up to five photos.";return}
@@ -229,7 +249,12 @@ extension Market {
         if draft.target != nil && offers.isEmpty {desk.warning="Provider unavailable. Review your matches.";return}
         let name=draft.query.trimmingCharacters(in:.whitespacesAndNewlines)
         let address=draft.address.trimmingCharacters(in:.whitespacesAndNewlines)
-        let request=Request(part:name,amount:draft.count,area:address.isEmpty ? desk.zones[desk.area]:address,due:draft.urgency,quotes:offers.map{$0.quote},category:draft.category,date:Days.today,photos:draft.photos,budget:draft.budget)
+        // Only fictional shops auto-respond. Account holders quote from Nearby Asks.
+        let instant=offers.filter { match in
+            guard let seller=match.quote.seller else{return false}
+            return members[seller].identity.isEmpty
+        }
+        let request=Request(part:name,amount:draft.count,area:address.isEmpty ? desk.zones[desk.area]:address,due:draft.urgency,quotes:instant.map{$0.quote},key:UUID().uuidString,posted:Date().timeIntervalSince1970,direct:draft.target,category:draft.category,date:Days.today,photos:draft.photos,budget:draft.budget)
         desk.orders.insert(request,at:0)
         desk.savedDraft=nil
         desk.perform("open",value:0)
@@ -241,16 +266,7 @@ extension Market {
         let priorStart=period==0 ? start-7:Days.start(start,-length)
         let end=min(start-1,priorStart+currentReport.range.count-1)
         let range=priorStart...end
-        let prior=Summary(range:range,entries:records.filter{range.contains($0.date) && $0.cancelled != true && (sales ? $0.seller:$0.buyer)==current})
+        let prior=Summary(range:range,entries:InvoiceService.entries(self,range,sales:sales))
         return AIService.summary(currentReport,previous:prior,sales:sales)
-    }
-}
-extension Desk {
-    mutating func chat(_ index:Int,_ text:String) {
-        let message=text.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !message.isEmpty,let r=selected,r.quotes.indices.contains(index) else{return}
-        var messages=r.quotes[index].chat ?? []
-        messages.append(message)
-        orders[current].quotes[index].chat=messages
     }
 }

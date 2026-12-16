@@ -2,19 +2,55 @@ import SwiftUI
 import CommonCrypto
 
 struct AccountRoot: View {
-    private static let testing = ProcessInfo.processInfo.arguments.contains("-HafiUITest")
-    @State private var market: Market = {
-        if AccountRoot.testing { return Market() }
+    static let testing = ProcessInfo.processInfo.arguments.contains("-HafiUITest")
+    @State private var market=Market()
+    @State private var loadFailed=false
+    private func load() {
         let defaults=UserDefaults.standard
-        if let data=defaults.data(forKey:"market.v1"),var value=try? JSONDecoder().decode(Market.self,from:data){value.installSeeds();return value}
-        return Market(old:defaults.data(forKey:"desk").flatMap{try? JSONDecoder().decode(Desk.self,from:$0)})
-    }()
+        do {
+            if !Self.testing,let data=defaults.data(forKey:"market.v1") {
+                var saved=try JSONDecoder().decode(Market.self,from:data)
+                saved.installSeeds()
+                market=saved
+            } else if !Self.testing,let old=defaults.data(forKey:"desk") {
+                market=Market(old:try JSONDecoder().decode(Desk.self,from:old))
+            }
+            market.installOrderSamples()
+            loadFailed=false
+        }catch{loadFailed=true}
+    }
+    @ObservedObject private var alerts=DeviceAlerts.shared
+    @State private var openedOrder:OrderRoute?
+    @State private var missingOrder=false
+    private func openAlert(){
+        guard signedIn,!splash,let id=alerts.pending else{return}
+        alerts.pending=nil
+        if let order=market.notifiedOrder(id){openedOrder=OrderRoute(market,order)}
+        else {missingOrder=true}
+    }
+    @State private var pendingLink:String?
+    @State private var verifying=false
+    @State private var verifiedID:String?
+    private func checkLink(){
+        guard signedIn,!splash,let pendingLink else{return}
+        verifiedID=InvoiceService.verify(market,pendingLink)?.id
+        self.pendingLink=nil;verifying=true
+    }
     @State private var splash = true
     @State private var signedIn = AccountRoot.testing && ProcessInfo.processInfo.arguments.contains("-HafiSeedTest")
     var body: some View {
         Group {
-            if splash {
+            if loadFailed {
+                ScrollView {
+                    ContentUnavailableView {
+                        Label("Could not load Hafi",systemImage:"externaldrive.badge.exclamationmark")
+                    } description:{Text("Your saved data has been left in place.")}
+                    actions:{Button("Try again"){load()}}
+                }
+            } else if splash {
                 Splash().task {
+                    load()
+                    guard !loadFailed else{return}
                     try? await Task.sleep(for:.milliseconds(Self.testing ? 120 : 1750))
                     withAnimation(.easeOut(duration:0.33)){splash=false}
                 }
@@ -24,7 +60,39 @@ struct AccountRoot: View {
                 AccountPage(market:$market,signedIn:$signedIn)
             }
         }.tint(.hafi)
-        .onChange(of:market) { _,value in
+        .onOpenURL{url in pendingLink=url.absoluteString;checkLink()}
+        .onChange(of:signedIn){_,signed in
+            if signed,!Self.testing,let data=try? JSONEncoder().encode(market){UserDefaults.standard.set(data,forKey:"market.v1")}
+            checkLink();openAlert()
+        }
+        .onChange(of:splash){_,_ in checkLink();openAlert()}
+        .onChange(of:alerts.pending){_,_ in openAlert()}
+        .sheet(item:$openedOrder){route in OrderSheet(market:$market,flow:route.flow)}
+        .alert("Order unavailable for this account",isPresented:$missingOrder){Button("OK",role:.cancel){}}
+        .sheet(isPresented:$verifying){
+            NavigationStack{
+                Group{
+                    if let id=verifiedID {
+                        DocumentView(market:$market,id:id).safeAreaInset(edge:.top){
+                            Label("Found in your local records",systemImage:"checkmark.seal.fill").foregroundStyle(Color.hafi).padding(8)
+                        }
+                    }else{ContentUnavailableView("Document unavailable",systemImage:"lock.doc",description:Text("No matching issued document for this account on this device."))}
+                }.toolbar{Button("Done"){verifying=false}}
+            }
+        }
+        .task(id:splash) {
+            guard !splash,!loadFailed else{return}
+            while !Task.isCancelled {
+                OrderService.reconcile(&market)
+                do{try await Task.sleep(for:.seconds(20))}catch{return}
+            }
+        }
+        .onChange(of:market) { previous,value in
+            guard !loadFailed,!splash else{return}
+            if signedIn && previous.current==value.current && value.orderNotices.count>previous.orderNotices.count {
+                let fresh=value.orderNotices.prefix(value.orderNotices.count-previous.orderNotices.count)
+                if value.me.notifications {DeviceAlerts.send(fresh.filter{$0.user==value.current})}
+            }
             if !Self.testing,let data=try? JSONEncoder().encode(value){UserDefaults.standard.set(data,forKey:"market.v1")}
         }
     }
@@ -115,10 +183,10 @@ struct AccountPage:View {
                     VStack(spacing:0) {
                         if step==0 {
                             HStack {Image(systemName:signup ? "phone":"at");TextField(signup ? "Phone number":"Email or phone",text:$login)
-                                .keyboardType(signup ? .phonePad:.emailAddress).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()}
+                                .keyboardType(signup ? .phonePad:.emailAddress).textContentType(AccountRoot.testing ? .oneTimeCode:.username).textInputAutocapitalization(.never).autocorrectionDisabled()}
                             .frame(minHeight:54)
                             Divider()
-                            HStack {Image(systemName:"lock");SecureField("Password",text:$password).textContentType(signup ? .newPassword:.password)}.frame(minHeight:54)
+                            HStack {Image(systemName:"lock");SecureField("Password",text:$password).textContentType(AccountRoot.testing ? .oneTimeCode:(signup ? .newPassword:.password))}.frame(minHeight:54)
                         } else if step==1 {
                             TextField("Six-digit code",text:$code).keyboardType(.numberPad).textContentType(.oneTimeCode).font(.title2.monospacedDigit()).frame(minHeight:60)
                         } else {
@@ -136,13 +204,13 @@ struct AccountPage:View {
                         .accessibilityIdentifier(step==0 ? (signup ? "createAccount":"loginAccount") : (step==1 ? "Verify code":"Continue"))
                     if step==0 {
                         HStack{Rectangle().frame(height:0.5);Text("or").fixedSize();Rectangle().frame(height:0.5)}.foregroundStyle(.tertiary)
-                        Button {social=true} label:{HStack {Text("G").font(.title3.bold()).foregroundStyle(.blue);Text("Sign in with Google")}.frame(maxWidth:.infinity,minHeight:50).background(Color(uiColor:.secondarySystemGroupedBackground),in:Capsule())}.buttonStyle(.plain)
+                        Button {social=true} label:{HStack {Text("G").font(.title3.bold()).foregroundStyle(.blue).accessibilityHidden(true);Text("Sign in with Google")}.frame(maxWidth:.infinity,minHeight:50).background(Color(uiColor:.secondarySystemGroupedBackground),in:Capsule())}.buttonStyle(.plain)
                         Button {social=true} label:{Label("Sign in with Apple",systemImage:"apple.logo").frame(maxWidth:.infinity,minHeight:50).foregroundStyle(Color(uiColor:.systemBackground)).background(Color.primary,in:Capsule())}.buttonStyle(.plain)
                         Text("Local demo · Use test credentials only").font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity)
                     }
                 }.padding(22)
             }
-        }.ignoresSafeArea(edges:.top).background(Color(uiColor:.systemGroupedBackground))
+        }.id(step).ignoresSafeArea(edges:.top).background(Color(uiColor:.systemGroupedBackground))
         .scrollDismissesKeyboard(.interactively)
         .alert("Coming soon",isPresented:$social){Button("OK",role:.cancel){}}message:{Text("Social sign-in isn’t connected in this preview.")}
     }

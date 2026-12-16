@@ -7,7 +7,7 @@ export PATH="$JAVA_HOME/bin:$sdk/build-tools/34.0.0:$PATH"
 jar=$sdk/platforms/android-34/android.jar
 out=$PWD/.build/android
 mkdir -p "$out/classes"
-javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$jar:$sdk/build-tools/34.0.0/core-lambda-stubs.jar" -d "$out/classes" Android/MainActivity.java
+javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$jar:$sdk/build-tools/34.0.0/core-lambda-stubs.jar" -d "$out/classes" Android/*.java
 d8 --lib "$jar" --min-api 28 --output "$out" "$out"/classes/bi/hafi/nativepreview/*.class
 aapt2 link -o "$out/base.apk" -I "$jar" --manifest Android/AndroidManifest.xml
 if [[ -f .env.android ]]; then source .env.android; fi

@@ -54,6 +54,9 @@ precondition(m.visible.contains{$0.1.id==item.id})
 m.log(seller:owner,item:item,date:end)
 precondition(m.purchases.first?.total==1185)
 precondition(m.login("25712345678","token"))
+precondition(m.report(4,sales:true,today:end).tax==0)
+let manualID=InvoiceService.manual(&m,order:m.records[0].id,today:end)!
+precondition(InvoiceService.issue(&m,manualID,method:.cash,today:end))
 precondition(m.report(4,sales:true,today:end).tax==185)
 precondition(m.report(4,today:end).total==0)
 m.shop.toggle(0)
@@ -105,8 +108,9 @@ ask.low="5000";ask.high="50"
 precondition(ask.problem != nil)
 ask.high="60000";data.submit(ask)
 precondition(data.desk.selected?.quotes.count==2 && data.desk.selected?.status=="Has responses")
-data.desk.chat(0,"test")
-precondition(data.desk.selected?.quotes[0].chat==["test"])
+let roomID=ChatService.open(&data,0)!
+precondition(ChatService.send(&data,roomID,text:"test"))
+precondition(data.desk.selected?.quotes[0].messages?.first?.body=="test")
 data.desk.perform("pick",value:0)
 precondition(data.desk.selected?.status=="Closed")
 precondition(data.register("25798765432","another",["Demo","","Two"]))
@@ -120,6 +124,8 @@ for (text,price) in [("ibiharage",3900),("rice",4600),("saruji",56640),("airtime
 }
 var migrated=initial
 migrated.seedVersion=nil
+migrated.documentStore=nil
+migrated.records.removeAll{$0.sample && $0.seller==0}
 migrated.members=Array(migrated.members.prefix(4))
 migrated.members[0].desk.orders=[]
 migrated.members[0].profile.listings[0].name="Existing custom listing"
@@ -132,3 +138,473 @@ AIService.suggest(&invalid)
 invalid.quantity="99999999999999999"
 precondition(invalid.problem != nil && invalid.count<=9999)
 print("Product-specific price checks, migration with an extra account and quantity limits passed.")
+
+var social=Market()
+let sellerID=2
+let service=social.members[sellerID].profile.listings[0]
+social.toggleSave(sellerID,favorite:false)
+precondition(!social.me.bookmarks!.contains(sellerID) && social.me.favorites!.contains(sellerID))
+social.askAgain(sellerID)
+precondition(social.desk.draft.target==sellerID)
+let cancelled=social.purchases.first{$0.cancelled==true}!
+precondition(!social.rate(cancelled.id,shop:5,service:5))
+social.log(seller:0,item:service,date:end)
+precondition(!social.rate(social.purchases[0].id,shop:5,service:5))
+social.log(seller:sellerID,item:service,date:end)
+let order=social.purchases[0].id
+let before=social.stars(sellerID).count
+precondition(!social.rate(order,shop:6,service:4,today:end))
+precondition(social.rate(order,shop:3,service:5,today:end))
+precondition(social.rate(order,shop:4,service:4,today:end+6))
+precondition(!social.rate(order,shop:5,service:4,today:end+7))
+precondition(social.stars(sellerID).count==before+1)
+precondition(!social.replyReview(order,"no"))
+social.current=sellerID
+precondition(!social.rate(order,shop:5,service:4,today:end))
+precondition(social.replyReview(order,"Thank you") && !social.replyReview(order,"Again"))
+social.reportReview(order,"Fake")
+precondition(social.records[0].review?.flags[sellerID]=="Fake")
+var high=Stars(buckets:[0,0,0,40,160]),single=Stars(buckets:[0,0,0,0,1])
+precondition(high.quality>single.quality && high.top && !single.top)
+precondition(social.shop.opened==nil)
+print("Verified purchase ratings, seven-day edits, owner replies, reports, saves and ranking passed.")
+
+var local=Market()
+precondition(ChatService.unread(local)==2 && ChatService.nearby(local).count>=6)
+precondition(ChatService.nearby(local).allSatisfy{$0.buyer != local.current && !$0.area.contains("House")})
+let near=NearbyFilters(category:1,distance:0,urgency:1)
+let job=ChatService.nearby(local,filter:near)[0]
+let day=ChatService.slots(local.shop)[0]
+precondition(ChatService.respond(&local,job,price:0,slot:day,text:"Hello")==nil)
+precondition(ChatService.respond(&local,job,price:20000,slot:"off",text:"Hello")==nil)
+let thread=ChatService.respond(&local,job,price:22000,slot:day,text:"I can help.")!
+precondition(!ChatService.room(local,thread)!.area.contains("House"))
+precondition(ChatService.send(&local,thread,offer:21000))
+precondition(!ChatService.accept(&local,thread))
+local.current=job.buyer
+precondition(ChatService.room(local,thread)!.unread==2)
+ChatService.markRead(&local,thread)
+precondition(ChatService.room(local,thread)!.unread==0)
+precondition(!ChatService.send(&local,thread,location:"1.2,3.4"))
+precondition(!ChatService.send(&local,thread,offer:1))
+precondition(ChatService.accept(&local,thread))
+precondition(ChatService.send(&local,thread,location:"1.2,3.4"))
+precondition(ChatService.send(&local,thread,audio:"sample.m4a"))
+local.current=0
+precondition(ChatService.room(local,thread)!.area.contains("House"))
+precondition(ChatService.room(local,thread)!.quote.total==21000)
+precondition(!ChatService.nearby(local).contains{$0.id==job.id})
+ChatService.report(&local,thread);ChatService.toggleBlock(&local,thread)
+precondition(!ChatService.send(&local,thread,text:"blocked"))
+local.current=job.buyer
+precondition(!ChatService.send(&local,thread,text:"blocked"))
+local.current=5
+precondition(ChatService.room(local,thread)==nil && !ChatService.send(&local,thread,text:"third party"))
+print("Nearby filters, seller reply, chat privacy, negotiation, badge and address gating passed.")
+
+var direct=Market()
+let customer=direct.current
+precondition(direct.register("25755550201","fixture",["Test","","Shop"]))
+let merchant=direct.current
+direct.save(Listing(name:"Electrician visit",summary:"Outlet repair",details:"Wiring diagnostics",price:12000))
+direct.current=customer
+direct.askAgain(merchant)
+direct.desk.draft.address="Kinama · Private house 22"
+direct.submit(direct.desk.draft)
+precondition(direct.desk.selected?.quotes.isEmpty==true)
+direct.current=4
+precondition(!ChatService.nearby(direct).contains{$0.buyer==customer && $0.title=="Electrician visit"})
+direct.current=merchant
+let opportunity=ChatService.nearby(direct).first{$0.buyer==customer && $0.title=="Electrician visit"}!
+precondition(opportunity.area=="Kinama")
+let response=ChatService.respond(&direct,opportunity,price:12000,slot:ChatService.slots(direct.shop)[0],text:"Available today")!
+direct.current=customer
+precondition(ChatService.accept(&direct,response))
+var booked=direct.trades[0]
+precondition(booked.ask != nil && booked.placed==nil && booked.thread==response && direct.documents.allSatisfy{$0.seller != merchant})
+booked.slot=OrderService.slots(direct,merchant).first
+precondition(OrderService.submit(&direct,booked,approved:true)==nil)
+precondition(!OrderService.act(&direct,booked.id,"accept"))
+direct.current=merchant
+for step in ["accept","advance","advance","advance"] {precondition(OrderService.act(&direct,booked.id,step))}
+direct.current=customer
+precondition(OrderService.act(&direct,booked.id,"confirm"))
+precondition(direct.rate(direct.purchases[0].id,shop:5,service:5))
+direct.current=merchant
+precondition(direct.stars(merchant).count==1 && direct.stars(merchant,item:direct.shop.listings[0].id).count==1)
+precondition(direct.shop.isNew(Days.today) && !direct.shop.isNew(Days.today+RankingConfig.newShopDays))
+let roundTrip=try JSONDecoder().decode(Market.self,from:JSONEncoder().encode(direct))
+precondition(roundTrip==direct)
+print("Directed Ask privacy, completed purchase reviews, age boost and persisted chat round trip passed.")
+
+var books=Market(today:end)
+let incoming=InvoiceService.list(books,sales:false)
+precondition(Set(incoming.map{Days.start($0.date)}).count==12)
+precondition(incoming.contains{$0.kind == .receipt} && incoming.contains{$0.kind == .invoice} && incoming.contains{$0.kind == .credit})
+precondition(incoming.contains{$0.state == .partial} && incoming.contains{$0.state == .paid} && incoming.contains{$0.state == .issued})
+let sample=incoming.first{$0.lines.count==2}!
+precondition(sample.tax==16200 && sample.money(sample.total)=="106 200 FBu")
+let ledgerDraft=InvoiceService.list(books,sales:true).first{$0.state == .draft}!
+let customerID=ledgerDraft.buyer
+let netBefore=books.report(4,sales:true,today:end).total
+books.current=customerID
+precondition(InvoiceService.get(books,ledgerDraft.id)==nil)
+precondition(!InvoiceService.issue(&books,ledgerDraft.id,method:.bank,today:end))
+books.current=0
+precondition(!InvoiceService.issue(&books,ledgerDraft.id,method:.bank,due:end-1,today:end))
+books.shop.billing.tin="   "
+precondition(InvoiceService.refreshed(books,ledgerDraft).kind == .receipt)
+books.shop.billing.tin="DEMO"
+books.shop.billing.vat=false
+precondition(InvoiceService.refreshed(books,ledgerDraft).kind == .receipt)
+books.shop.billing.vat=true
+let priorSerial=books.documents.filter{$0.seller==0 && $0.kind == .invoice}.compactMap{$0.serial}.max() ?? 0
+precondition(InvoiceService.issue(&books,ledgerDraft.id,method:.mobile,due:end+10,withholding:200,terms:"Sample",today:end))
+let issuedBill=InvoiceService.get(books,ledgerDraft.id)!
+precondition(issuedBill.serial==priorSerial+1 && issuedBill.total==106000 && issuedBill.kind == .invoice)
+precondition(!InvoiceService.issue(&books,ledgerDraft.id,method:.bank,today:end))
+books.shop.billing.tin="CHANGED"
+precondition(InvoiceService.get(books,ledgerDraft.id)?.vendor.tin=="DEMO")
+precondition(InvoiceService.pay(&books,ledgerDraft.id,amount:40000,method:.cash,today:end))
+precondition(InvoiceService.get(books,ledgerDraft.id)?.state == .partial)
+precondition(!InvoiceService.pay(&books,ledgerDraft.id,amount:66001,method:.bank,today:end))
+precondition(InvoiceService.pay(&books,ledgerDraft.id,amount:66000,method:.bank,today:end))
+precondition(InvoiceService.get(books,ledgerDraft.id)?.state == .paid)
+precondition(books.report(4,sales:true,today:end).total==netBefore+106000)
+let reversedID=InvoiceService.credit(&books,ledgerDraft.id,today:end+1)!
+precondition(InvoiceService.get(books,reversedID)?.original==ledgerDraft.id)
+precondition(InvoiceService.get(books,ledgerDraft.id)?.state == .cancelled)
+precondition(InvoiceService.credit(&books,ledgerDraft.id,today:end+1)==nil)
+precondition(books.report(4,sales:true,today:end).total==netBefore+106000 && books.report(4,sales:true,today:end+1).total==netBefore)
+books.current=customerID
+precondition(InvoiceService.verify(books,issuedBill.link)?.id==issuedBill.id)
+precondition(InvoiceService.problem(&books,issuedBill.id) != nil)
+books.current=1
+precondition(InvoiceService.verify(books,issuedBill.link)==nil && InvoiceService.problem(&books,issuedBill.id)==nil)
+let acceptedDraft=direct.documents.first{$0.seller==merchant}!
+precondition(acceptedDraft.state == .paid && acceptedDraft.number != nil && acceptedDraft.total==12000)
+precondition(InvoiceService.manual(&direct,order:direct.records[0].id)==nil)
+print("Invoice access, numbering, confirmation, split payments, locking, credits, report dates and verification passed.")
+
+let priced=Listing(name:"Fitting",unit:"hour",discount:500,price:10500,rate:TaxConfig.defaultVAT)
+let normal=BillLine.agreed("Repair",2,20000,3600,priced)[0]
+precondition(normal.discount==1000 && normal.total==23600 && normal.unit=="hour")
+let negotiated=BillLine.agreed("Repair",2,17700,0,priced)[0]
+precondition(negotiated.total==17700 && negotiated.chargedTax==2700 && negotiated.rate==TaxConfig.defaultVAT)
+books.current=0
+let sellerFilter=incoming.first{$0.balance>0 && $0.date==end}!.seller
+let filteredBills=InvoiceService.list(books,sales:false,filter:BillFilter(status:6,seller:sellerFilter,from:end-30,through:end))
+precondition(!filteredBills.isEmpty && filteredBills.allSatisfy{$0.seller==sellerFilter})
+precondition(filteredBills.allSatisfy{$0.balance>0 && $0.date>=end-30 && $0.date<=end})
+
+var orders=Market()
+orders.installOrderSamples()
+let allStages=Set(orders.trades.flatMap{$0.events.map{$0.stage}})
+precondition(allStages==Set(OrderStage.allCases))
+precondition(Set(orders.trades.map{$0.payment.method})==Set(Tender.allCases))
+precondition(orders.trades.contains{$0.rider==0 && $0.riderAccepted})
+precondition(orders.trades.allSatisfy{$0.payment.method == .cash || $0.bill != nil})
+precondition(NotificationService.inbox(orders).allSatisfy{$0.user==orders.current})
+precondition(NotificationService.inbox(orders).contains{$0.sms})
+let serviceOrder=orders.trades.first{$0.stage == .done && $0.buyer==0}!
+let deliveredAt=serviceOrder.delivered!
+var expired=orders
+OrderService.reconcile(&expired,now:deliveredAt+OrderConfig.release)
+precondition(expired.trades.first{$0.id==serviceOrder.id}!.payment.state == .released)
+precondition(expired.trades.contains{$0.stage == .disputed && $0.payment.state == .disputed})
+precondition(expired.trades.contains{$0.stage == .requested && $0.payment.state == .held})
+let unpaid=orders.trades.first{$0.waiting && $0.payment.state == .held}!
+let late=expired.trades.first{$0.id==unpaid.id}!
+precondition(late.stage == .refunded && late.credit != nil)
+let complaint=orders.trades.first{$0.stage == .requested && $0.buyer==0}!
+orders.current=complaint.seller
+precondition(!OrderService.act(&orders,complaint.id,"refuse"))
+precondition(OrderService.act(&orders,complaint.id,"refuse",reason:"Missing photo"))
+orders.current=0
+precondition(OrderService.act(&orders,complaint.id,"dispute"))
+precondition(!OrderService.act(&orders,complaint.id,"confirm"))
+let cashJob=orders.trades.first{$0.seller==0 && $0.stage == .ready}!
+precondition(!OrderService.act(&orders,cashJob.id,"advance"))
+precondition(OrderService.act(&orders,cashJob.id,"cash"))
+precondition(!OrderService.act(&orders,cashJob.id,"cash"))
+precondition(OrderService.act(&orders,cashJob.id,"advance"))
+precondition(orders.trades.first{$0.id==cashJob.id}!.payment.state == .received)
+let product=orders.members[11].profile.listings.first!
+let count=product.remaining
+precondition(OrderService.change(&orders,11,product.id,2))
+var basketOrder=OrderService.checkout(orders,seller:11)!
+basketOrder.payment.method = .card
+precondition(OrderService.submit(&orders,basketOrder,approved:false) != nil)
+precondition(OrderService.cart(orders).count==1 && orders.members[11].profile.listings[0].remaining==count)
+precondition(OrderService.submit(&orders,basketOrder,approved:true)==nil)
+precondition(OrderService.submit(&orders,basketOrder,approved:true) != nil)
+precondition(orders.members[11].profile.listings[0].remaining==count-2 && OrderService.cart(orders).isEmpty)
+precondition(OrderService.act(&orders,basketOrder.id,"cancel"))
+precondition(orders.members[11].profile.listings[0].remaining==count)
+precondition(!OrderService.act(&orders,basketOrder.id,"cancel"))
+precondition(!PaymentService.options(.rider).contains(.cash) && !PaymentService.options(.visit).contains(.cash))
+print("Order stages, seller and rider actions, refunds, escrow deadlines, disputes, cash, stock, cart and notifications passed.")
+let afterRelease=orders.trades.first{$0.buyer==0 && $0.stage == .completed && !$0.service}!
+let afterID=afterRelease.id,returnAt=afterRelease.delivered!+OrderConfig.returns
+precondition(!OrderService.act(&orders,afterID,"return",reason:"Late",now:returnAt+1))
+precondition(OrderService.act(&orders,afterID,"return",reason:"Damaged",photos:[Attachment(file:"evidence.jpg",hint:"")]))
+precondition(orders.trades.first{$0.id==afterID}!.payment.state == .held)
+orders.current=afterRelease.seller
+precondition(OrderService.act(&orders,afterID,"refuse",reason:"Please review"))
+orders.current=afterRelease.buyer
+precondition(OrderService.act(&orders,afterID,"dispute"))
+let heldClaim=orders.trades.first{$0.id==afterID}!
+precondition(heldClaim.payment.state == .disputed && heldClaim.photos.count==1)
+
+// A held order is billed immediately but counts once, at completion.
+var delivery=Market()
+let start=OrderService.now
+let deliveryDay=OrderService.day(start)
+let prior=delivery.report(4,today:deliveryDay).total
+let rice=delivery.members[11].profile.listings[0]
+let cementItem=delivery.members[10].profile.listings[0]
+precondition(OrderService.change(&delivery,11,rice.id,2))
+precondition(OrderService.change(&delivery,10,cementItem.id,1))
+let sale=OrderService.checkout(delivery,seller:11)!
+precondition(OrderService.submit(&delivery,sale,approved:true,now:start)==nil)
+precondition(delivery.report(4,today:deliveryDay).total==prior && OrderService.cart(delivery).map{$0.seller}==[10])
+delivery.current=11
+for action in ["accept","advance","advance","advance"] {precondition(OrderService.act(&delivery,sale.id,action,now:start))}
+delivery.current=0
+precondition(!OrderService.act(&delivery,sale.id,"cancel",now:start))
+precondition(OrderService.act(&delivery,sale.id,"confirm",now:start))
+precondition(delivery.report(4,today:deliveryDay).total==prior+sale.total)
+precondition(OrderService.act(&delivery,sale.id,"return",reason:"Damaged",now:start))
+delivery.current=11
+precondition(OrderService.act(&delivery,sale.id,"approve",now:start))
+precondition(!OrderService.act(&delivery,sale.id,"approve",now:start))
+precondition(delivery.shop.listings[0].remaining==rice.remaining)
+delivery.current=0
+precondition(delivery.report(4,today:deliveryDay).total==prior)
+precondition(!delivery.rate(sale.id,shop:5,service:5))
+let listingID=delivery.members[2].profile.listings[0].id
+var visit=OrderService.checkout(delivery,seller:2,service:listingID)!
+visit.address="Kinama";visit.slot=OrderService.slots(delivery,2,now:start).first
+var duplicate=visit;duplicate.id=UUID().uuidString
+precondition(OrderService.submit(&delivery,visit,approved:true,now:start)==nil)
+precondition(OrderService.submit(&delivery,duplicate,approved:true,now:start) != nil)
+OrderService.reconcile(&delivery,now:start+OrderConfig.acceptance-1)
+precondition(delivery.trades[0].waiting)
+OrderService.reconcile(&delivery,now:start+OrderConfig.acceptance)
+precondition(delivery.trades[0].payment.state == .refunded)
+precondition(OrderService.slots(delivery,2,now:start).contains(visit.slot!))
+print("Checked grouped checkout, payment-to-completion reports, refund credit, slot conflicts and exact timeout.")
+
+// Whole calendar periods and end-exclusive reservations
+let monthlyRate=ServiceRate(unit:.month,price:10000,tax:TaxConfig.defaultVAT,automatic:true)
+let jan31=Days.day(2028,1,31)*24+10
+let leapDay=Days.day(2028,2,29)*24+10
+precondition(monthlyRate.end(jan31,1)==leapDay)
+precondition(monthlyRate.line("Rental",start:jan31,count:1)?.total==342200)
+precondition(monthlyRate.end(jan31,2)==Days.day(2028,3,31)*24+10)
+let annual=ServiceRate(unit:.year,price:1900000,tax:TaxConfig.defaultVAT)
+precondition(annual.end(leapDay,1)==Days.day(2029,2,28)*24+10)
+let custom=ServiceRate(unit:.day,days:17,price:10000,tax:1800,automatic:true,minimum:2)
+precondition(custom.line("Rental",start:jan31,count:1)==nil)
+precondition(custom.line("Rental",start:jan31,count:2)?.total==401200)
+let block=jan31..<(jan31+24)
+let weekShop=Provider(name:"Test",area:"Kinama",days:Array(0...6))
+precondition(!BookingCalendar.free((jan31-2)..<(jan31+26),provider:weekShop,busy:[block]))
+precondition(BookingCalendar.free((jan31+24)..<(jan31+28),provider:weekShop,busy:[block]))
+precondition(!BookingCalendar.free(jan31..<(jan31+168),provider:Provider(name:"Weekdays",area:"Kinama"),busy:[]))
+
+var rentalMarket=Market()
+rentalMarket.installOrderSamples()
+let rentals=rentalMarket.search("equipment rental")
+let (toolShop,tools)=rentals.first!
+let car=rentalMarket.search("Car rental").first{$0.1.name=="Car rental"}!
+precondition(car.1.priceLabel()=="From 59 000 FBu / day")
+precondition(rentalMarket.search("equipment",filter:RateFilter(type:2,low:"88000",high:"89000")).count==1)
+precondition(rentalMarket.search("equipment",filter:RateFilter(type:3,low:"88000",high:"89000")).isEmpty)
+precondition(rentalMarket.search("cleaner",filter:RateFilter(type:5)).count==1)
+var testListing=tools
+testListing.rates?[0].enabled=false
+precondition(testListing.cheapest()?.days==3)
+var edited=RateDraft(testListing.activeRates[0])
+edited.days="1"
+precondition(edited.problem(testListing) != nil)
+edited.days="0"
+precondition(edited.value==nil)
+edited.days="27";edited.minimum="3";edited.percent="12.50"
+precondition(edited.value?.tax==1250 && edited.value?.minimum==3)
+var timedFlow=OrderFlow()
+timedFlow.product(&rentalMarket,toolShop,tools)
+timedFlow.update(&rentalMarket,"o.option",1)
+let threeDays=timedFlow.checkout!
+let rentalStart=threeDays.slot!
+precondition(threeDays.endSlot==rentalStart+72 && threeDays.tax==13500 && threeDays.total==88500)
+let frozen=try JSONDecoder().decode(Trade.self,from:JSONEncoder().encode(threeDays))
+precondition(frozen==threeDays)
+let initialSpend=rentalMarket.report(4).total
+timedFlow.fields["destination"]="Bujumbura"
+for a in ["o.pay","o.approvePayment","o.result"] {timedFlow.update(&rentalMarket,a)}
+precondition(timedFlow.page=="success")
+let rented=rentalMarket.trades[0]
+let line=InvoiceService.get(rentalMarket,rented.bill!)!.lines[0]
+precondition(line.quantity==3 && line.unit=="day" && line.price==25000 && line.total==88500)
+precondition(!BookingCalendar.slots(rentalMarket,threeDays).contains(rentalStart+24))
+precondition(BookingCalendar.slots(rentalMarket,threeDays).contains(rentalStart+72))
+var conflict=threeDays
+conflict.id=UUID().uuidString;conflict.slot=rentalStart+24;conflict.address="Kinama"
+precondition(OrderService.submit(&rentalMarket,conflict,approved:true) != nil)
+var cancellation=rentalMarket
+precondition(OrderService.act(&cancellation,rented.id,"cancel"))
+precondition(BookingCalendar.slots(cancellation,threeDays).contains(rentalStart))
+rentalMarket.current=toolShop
+for action in ["accept","advance","advance","advance"]{precondition(OrderService.act(&rentalMarket,rented.id,action))}
+rentalMarket.current=0
+precondition(OrderService.act(&rentalMarket,rented.id,"confirm"))
+precondition(rentalMarket.report(4).total==initialSpend+88500)
+precondition(rentalMarket.insight(4,sales:false).contains("3 days"))
+precondition(RateUnit.requested("Electrician this week")==nil)
+precondition(RateUnit.requested("Car rental for 3 days this week") == .day)
+precondition(RateUnit.requested("Nettoyage pour une année") == .year)
+var rentalAsk=AskDraft(text:"Car rental for 3 days")
+AIService.suggest(&rentalAsk)
+let offer=rentalMarket.matches(rentalAsk).first!.quote
+precondition(offer.duration?.unit == .day && offer.periods==3 && offer.total==177000)
+rentalMarket.submit(rentalAsk)
+precondition(InvoiceService.accepted(&rentalMarket,order:0,quote:0))
+precondition(rentalMarket.trades[0].units==3 && rentalMarket.trades[0].total==offer.total)
+print("Duration pricing passed for minimums, filters, calendar boundaries, collisions, VAT, invoice, reports and Ask.")
+
+// Wallet integration exercises the real order transitions, including refunds after release.
+do {
+    typealias W=WalletService
+    var shop=Market()
+    shop.installOrderSamples()
+    let branch=W.shops(shop)[1].id,main=W.primary
+    let initial=W.balance(shop),primary=W.balance(shop,shop:main),second=W.balance(shop,shop:branch)
+    precondition(initial.net==primary.net+second.net && initial.available==primary.available+second.available)
+    precondition(initial.held>0 && primary.owed>=W.warningAt && primary.owed<=OrderConfig.cashDebtLimit)
+    precondition(second.owed==0 && second.available>0 && primary.net>OrderConfig.minimumWithdrawal)
+    let log=W.history(shop)
+    for kind:W.Kind in [.cash,.release,.commission,.settlement,.netting,.payout,.reversal] {
+        precondition(log.contains{$0.kind==kind})
+    }
+    precondition(log.reduce(0){$0+$1.change}==initial.net)
+    precondition(NotificationService.inbox(shop).contains{$0.message.contains("Cash commission")})
+    let last=W.statement(shop,shop:nil,month:Days.start(Days.today,-1))
+    let thisMonth=W.statement(shop,shop:nil,month:Days.today)
+    precondition(last.owed==thisMonth.opening && thisMonth.owed==initial.owed)
+    precondition(last.settled>0 && !last.charges.isEmpty)
+    let restoredData=try JSONEncoder().encode(shop)
+    var copy=try JSONDecoder().decode(Market.self,from:restoredData)
+    copy.installOrderSamples()
+    precondition(W.history(copy)==log)
+    let phone=BillingParty(shop.me).phone
+    precondition(W.transfer(&copy,shop:nil,action:.withdraw,network:.card,phone:phone,expected:initial.net) != nil)
+    precondition(W.transfer(&copy,shop:nil,action:.withdraw,network:.eco,phone:phone,expected:initial.net)==nil)
+    precondition(W.balance(copy).net==0)
+    precondition(W.transfer(&copy,shop:nil,action:.withdraw,network:.eco,phone:phone,expected:initial.net) != nil)
+    precondition(W.transfer(&copy,shop:main,action:.settle,network:.lumi,phone:phone,expected:primary.owed)==nil)
+    precondition(W.balance(copy).owed==0 && W.balance(copy,shop:branch).owed==0)
+    precondition(W.history(copy).prefix(log.count).elementsEqual(log))
+    let cash=shop.trades.first{$0.seller==0 && $0.stage == .ready}!
+    let before=W.balance(shop)
+    precondition(OrderService.act(&shop,cash.id,"cash"))
+    let received=shop.trades.first{$0.id==cash.id}!
+    precondition(W.balance(shop).owed==before.owed+W.amount(received))
+    precondition(!OrderService.act(&shop,cash.id,"cash"))
+    precondition(shop.documents.first{$0.id==received.bill}?.total==cash.total)
+    let buyer=cash.buyer
+    shop.current=buyer
+    precondition(W.split(shop,received).isEmpty && !W.history(shop).contains{$0.order==cash.id})
+    precondition(OrderService.act(&shop,cash.id,"dispute",reason:"Check delivery"))
+    shop.current=0
+    precondition(W.balance(shop)==before && W.split(shop,shop.trades.first{$0.id==cash.id}!).last?.1==0)
+    var digital=shop.trades.first{$0.seller==0 && $0.waiting && $0.payment.method != .cash}!
+    var incoming=digital
+    incoming.payment.method = .cash
+    incoming.bill=nil;incoming.payment.state = .pending
+    incoming.id=UUID().uuidString
+    shop.trades.append(incoming)
+    var large=received
+    large.id=UUID().uuidString
+    large.products=BillLine.agreed("Example",1,OrderConfig.cashDebtLimit*5,0,nil)
+    W.record(&shop,large,OrderService.now)
+    precondition(W.balance(shop,shop:main).owed>OrderConfig.cashDebtLimit)
+    precondition(!OrderService.act(&shop,incoming.id,"accept"))
+    precondition(OrderService.act(&shop,digital.id,"accept"))
+    for _ in 0..<3 {precondition(OrderService.act(&shop,digital.id,"advance"))}
+    let debt=W.balance(shop,shop:main).owed
+    let available=W.balance(shop,shop:main).available
+    shop.current=digital.buyer
+    precondition(OrderService.act(&shop,digital.id,"confirm"))
+    shop.current=0
+    digital=shop.trades.first{$0.id==digital.id}!
+    let offset=min(digital.total-W.amount(digital),debt)
+    let netted=W.balance(shop,shop:main)
+    precondition(netted.owed==debt-offset && netted.available==available+digital.total-W.amount(digital)-offset)
+    precondition(W.split(shop,digital).last?.1==digital.total-W.amount(digital)-offset)
+    let count=W.history(shop).count
+    W.record(&shop,digital,OrderService.now)
+    precondition(W.history(shop).count==count)
+    shop.current=digital.buyer
+    precondition(OrderService.act(&shop,digital.id,"return",reason:"Incorrect order"))
+    shop.current=0
+    precondition(OrderService.act(&shop,digital.id,"approve"))
+    precondition(W.balance(shop,shop:main).available==available && W.balance(shop,shop:main).owed==debt)
+    precondition(W.history(shop).filter{$0.order==digital.id && $0.kind == .reversal}.count==1)
+    precondition(W.transfer(&shop,shop:main,action:.settle,network:.eco,phone:phone,expected:debt)==nil)
+    precondition(OrderService.act(&shop,incoming.id,"accept"))
+    W.reverse(&shop,large,OrderService.now)
+    precondition(W.balance(shop,shop:main).available==available+W.amount(large))
+    var rounded=large
+    rounded.payment.commissionRate=500
+    rounded.products=BillLine.agreed("Example",1,10,0,nil)
+    precondition(W.amount(rounded)==1)
+    for period in Days.filters.indices {
+        let sales=W.sales(shop,range:Days.period(period,until:Days.today))
+        precondition(sales.gross==sales.cash+sales.digital && sales.net==sales.gross-sales.commission)
+    }
+    let released=expired.trades.first{$0.id==serviceOrder.id}!
+    var auto=expired
+    auto.current=released.seller
+    precondition(W.history(auto).contains{$0.order==released.id && $0.kind == .commission && $0.charge==W.amount(released)})
+    print("Wallet passed settlement, payout, posting, rounding, netting, links, reversals, aging, privacy and cash limit tests.")
+}
+
+// Two shops under one owner must not share a cart charge or debt collection.
+do {
+    typealias W=WalletService
+    var m=Market()
+    m.installOrderSamples()
+    let primary=m.shop.listings.first{!$0.service && $0.enabled}!
+    let branch=W.shops(m)[1].id
+    var other=primary
+    other.name="Branch fitting";other.id=UUID().uuidString
+    other.walletShop="unknown"
+    precondition(!m.canSave(other))
+    other.walletShop=branch
+    m.save(other)
+    let debt=W.balance(m,shop:W.primary).owed,opening=W.balance(m,shop:branch)
+    m.current=1
+    precondition(OrderService.change(&m,0,primary.id,1))
+    precondition(OrderService.change(&m,0,other.id,2))
+    var flow=OrderFlow("cart")
+    let blocks=flow.blocks(m)
+    precondition(blocks.contains{$0.action=="o.checkout"})
+    let button=blocks.first{$0.action=="o.branchCheckout"}!
+    flow.update(&m,button.action,button.index)
+    var order=flow.checkout!
+    precondition(order.walletShop==branch && order.listingIDs==[other.id])
+    order.payment.commissionRate=0
+    precondition(OrderService.submit(&m,order,approved:true)==nil)
+    precondition(OrderService.cart(m).map{$0.listing}==[primary.id])
+    m.current=0
+    precondition(W.balance(m,shop:branch).held==opening.held+order.total)
+    for step in ["accept","advance","advance","advance"]{precondition(OrderService.act(&m,order.id,step))}
+    m.current=1
+    precondition(OrderService.act(&m,order.id,"confirm"))
+    m.current=0
+    order=m.trades.first{$0.id==order.id}!
+    precondition(W.amount(order)>0 && W.balance(m,shop:branch).available==opening.available+order.total-W.amount(order))
+    precondition(W.balance(m,shop:W.primary).owed==debt)
+    print("Multi-shop checkout, payout attribution and debt isolation passed.")
+}

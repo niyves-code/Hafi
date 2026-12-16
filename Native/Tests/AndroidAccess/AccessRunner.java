@@ -1,0 +1,112 @@
+package bi.hafi.nativepreview;
+import android.app.*;
+import android.widget.*;
+import android.view.*;
+import android.os.*;
+import android.content.*;
+import org.json.*;
+// Runs only in the debug instrumentation process. Use a seeded local demo account.
+public class AccessRunner extends Instrumentation {
+    MainActivity a; Bundle args;
+    String report="";
+    public void onCreate(Bundle b){args=b;start();}
+    void act(String key,int index){runOnMainSync(()->a.act(key,index));waitForIdleSync();}
+    void go(String key,String expect){act(key,0);check(expect);}
+    void back(String expect){sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);SystemClock.sleep(220);waitForIdleSync();check(expect);}
+    void check(String expect){
+        String route=a.view.optString("route"),order=a.view.optString("orderPage");
+        if(!order.isEmpty())route+="/"+order;
+        if(!route.equals(expect))throw new AssertionError("expected "+expect+" found "+route);
+        runOnMainSync(()->a.scroll.fullScroll(View.FOCUS_DOWN));
+        SystemClock.sleep(300);waitForIdleSync();
+        runOnMainSync(()->a.scroll.scrollTo(0,a.body.getHeight()));
+        waitForIdleSync();
+        View end=a.body.getChildAt(a.body.getChildCount()-1);
+        int[] loc=new int[2],pane=new int[2];
+        end.getLocationOnScreen(loc);a.scroll.getLocationOnScreen(pane);
+        if(a.scroll.canScrollVertically(1)||a.scroll.getHeight()<=0||loc[1]+end.getHeight()>pane[1]+a.scroll.getHeight()+1)
+            throw new AssertionError("last item blocked on "+route);
+        report+=" "+route;
+    }
+    int find(String action,String text) {
+        JSONArray blocks=a.view.optJSONArray("blocks");
+        for(int i=0;i<blocks.length();i++){
+            JSONObject block=blocks.optJSONObject(i);
+            if(action.equals(block.optString("action")) &&
+                    (block.optString("title")+" "+block.optString("detail")).contains(text))
+                return block.optInt("index");
+        }
+        throw new AssertionError("Missing "+action+" "+text);
+    }
+    void open(String action,String text,String expected){
+        act(action,find(action,text));
+        check(expected);
+    }
+    void keyboard(){
+        runOnMainSync(()->{
+            EditText name=a.fields.get("description");
+            name.setText("This is a very long service description for a service provider in central Bujumbura.\nSecond line of the service description.\nThird line with approximate opening hours and price.");
+            name.requestFocus();
+            a.getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(name,0);
+        });
+        SystemClock.sleep(650);waitForIdleSync();
+        if(!a.fields.get("description").getGlobalVisibleRect(new android.graphics.Rect()))
+            throw new AssertionError("keyboard hid description");
+        check("editor");
+        runOnMainSync(()->a.getSystemService(android.view.inputmethod.InputMethodManager.class)
+            .hideSoftInputFromWindow(a.scroll.getWindowToken(),0));
+        SystemClock.sleep(450);
+    }
+    public void onStart(){
+        Bundle result=new Bundle();
+        try{
+            Intent i=getTargetContext().getPackageManager().getLaunchIntentForPackage("bi.hafi.nativepreview");
+            a=(MainActivity)startActivitySync(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            for(int n=0;n<80 && a.view==null;n++)SystemClock.sleep(125);
+            waitForIdleSync();
+            report=a.getResources().getConfiguration().screenWidthDp+"dp font="+a.getResources().getConfiguration().fontScale;
+            check("signin");go("signup","signup");back("signin");
+            if(!args.containsKey("account") || !args.containsKey("demo")){
+                // Manual sign-in keeps credentials out of scripts and shell history.
+                for(int n=0;n<480 && !a.view.optBoolean("signed");n++)SystemClock.sleep(250);
+                waitForIdleSync();check("core");
+            }else{
+                runOnMainSync(()->{a.fields.get("login").setText(args.getString("account"));a.fields.get("secret").setText(args.getString("demo"));});
+                go("auth","core");
+            }
+            go("history","core");go("open","core");back("core");
+            go("nearby","nearby");go("shop","shop");go("edit","editor");keyboard();
+            go("newRate","rateEditor");back("editor");
+            go("chats","chats");back("editor");back("shop");
+            go("ordersSeller","orders/queue");go("o.open","orders/detail");back("orders/queue");
+            for(int t=1;t<4;t++){act("o.tab",t);check("orders/queue");}
+            open("o.open","Refund requested","orders/detail");
+            go("o.refuse","orders/issue");back("orders/detail");back("orders/queue");back("shop");
+            go("ordersRider","orders/queue");back("shop");go("ordersFees","orders/fees");back("shop");
+            go("listBills","documents");go("showDocument","document");back("documents");back("shop");
+            act("role",1);check("shop");go("ordersBuyer","orders/queue");
+            open("o.open","Disputed","orders/detail");back("orders/queue");
+            act("o.tab",1);check("orders/queue");
+            open("o.open","Rice","orders/detail");go("o.rate","rating");back("orders/detail");
+            go("o.bill","document");go("billRef","orders/detail");back("document");back("orders/detail");
+            go("o.return","orders/issue");back("orders/detail");back("orders/queue");
+            act("o.tab",2);check("orders/queue");back("shop");go("ordersCart","orders/cart");back("shop");
+            open("details","Equipment rental","details");
+            act("selectDuration",1);go("purchase","orders/checkout");
+            runOnMainSync(()->a.fields.get("destination").setText("Bujumbura, Kinama"));
+            go("o.pay","orders/pay");act("o.failPayment",0);
+            SystemClock.sleep(1500);waitForIdleSync();check("orders/failed");
+            go("o.retry","orders/pay");back("orders/checkout");back("details");
+            open("reviews","","reviews");back("details");back("shop");
+            go("more","more");
+            for(String k:new String[]{"profile","alerts","settings","historyBills","reports","favorites","chats"}){
+                go(k,k);
+                if(k.equals("reports"))for(int p=0;p<5;p++){act("period",p);check(k);}
+                if(k.equals("alerts"))go("refresh","alerts");
+                if(k.equals("chats")){go("openRoom","chat");back("chats");}
+                back("more");
+            }
+            result.putString("passed",report);finish(Activity.RESULT_OK,result);
+        }catch(Throwable t){result.putString("failed",report+" "+t);finish(Activity.RESULT_CANCELED,result);}
+    }
+}
