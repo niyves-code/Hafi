@@ -1,6 +1,19 @@
 import Foundation
 
+// Only presentation state goes on the Back stack. Restoring a screen must
+// never roll back a payment, read flag or other change to the marketplace.
+private struct ReturnPoint:Codable {
+    var page:String,corePage:String,current:Int,selected:Int,thread:String
+    var draft:[String:String],flow:OrderFlow,billID:String,returnToOrder:Bool
+    var offset:Int, destination="", entry=""
+}
 private struct Screen: Codable {
+    var trail=[ReturnPoint]()
+    var restoreOffset:Int?
+    var returning:Bool {
+        guard let last=trail.last,last.destination==page else{return false}
+        return page != "orders" || flow.page==last.entry || flow.page=="detail" && last.entry=="checkout"
+    }
     var flow=OrderFlow(),returnToOrder=false
     var market:Market
     var billingSales=false,billFrench=false,billID="",verified=""
@@ -30,6 +43,7 @@ private struct Screen: Codable {
         return ["more","alerts","settings"].contains(page) ? 3:2
     }
     var back:String {
+        if returning {return "pop"}
         switch page {
         case "rateEditor":return "cancelRate"
         case "orders":return flow.back ? "o.back":"shop"
@@ -117,6 +131,56 @@ private struct Screen: Codable {
         b.append(Block("note","Local demo · Responses are simulated"))
         return b
     }
+    mutating func navigate(_ key:String,_ index:Int,_ fields:[String:String]){
+        var inputs=fields
+        let offset=Int(inputs.removeValue(forKey:"scrollY") ?? "") ?? 0
+        restoreOffset=nil
+        if key=="back",returning,let p=trail.popLast() {
+            page=p.page;core.page=p.corePage;core.current=p.current;selected=p.selected
+            draft=p.draft;thread=p.thread;flow=p.flow;billID=p.billID
+            returnToOrder=p.returnToOrder;restoreOffset=p.offset;error=""
+            return
+        }
+        if ["ask","shop","history","more","again","logout"].contains(key){trail=[]}
+        let links=[
+            "chats","openRoom","chat","problem","chatOrder","askOrder","purchase","pick","acceptOffer",
+            "billRef","historyDocument","verifyLink","noticeOrder","noticeAsk","noticePurchase","chatAsk",
+            "o.chat","o.bill","o.credit","o.rate","details","edit","add","reviews","showDocument","invoice",
+            "rating","ordersBuyer","ordersSeller","ordersRider","ordersFees","ordersCart","listBills",
+            "profile","reports","historyBills","favorites","settings","alerts","respond","open","newRate","editRate"
+        ]
+        let refresh=key=="refresh" || key=="orderTick"
+        if signed && (refresh || links.contains(key)) {
+            if page=="core",core.page=="ask" {_=handleAsk("refresh",0,inputs)}
+            else if page=="rateEditor" {_=rateAction("ratePreview",0,inputs)}
+            else if page=="orders" {for (k,v) in inputs {flow.fields[k]=v}}
+            else if page != "core" {for (k,v) in inputs where k != "result" {draft[k]=v}}
+            if refresh {
+                if page=="chats",let query=inputs["chatQuery"] {chatQuery=query}
+                if page=="shop" && buyer {
+                    shopQuery=inputs["query"] ?? shopQuery
+                    priceFilter.low=inputs["priceLow"] ?? priceFilter.low
+                    priceFilter.high=inputs["priceHigh"] ?? priceFilter.high
+                }
+                return
+            }
+            var point=ReturnPoint(page:page,corePage:core.page,current:core.current,selected:selected,thread:thread,draft:draft,flow:flow,billID:billID,returnToOrder:returnToOrder,offset:offset)
+            perform(key,index,inputs)
+            if page != point.page || core.page != point.corePage || billID != point.billID {
+                // Limit cyclic order → chat → order links in the transient session.
+                if trail.count>=24 {trail.removeFirst()}
+                point.destination=page;point.entry=flow.page
+                trail.append(point)
+            }
+        } else {
+            let old=page
+            perform(key,index,inputs)
+            if page != old,trail.last?.destination==old {
+                if key=="respondNow" {trail[trail.count-1].destination=page}
+                else if trail.last?.page==page {restoreOffset=trail.removeLast().offset}
+            }
+        }
+    }
     mutating func perform(_ key:String,_ index:Int,_ inputs:[String:String]){
         let k = key=="back" ? back:key
         error=""
@@ -137,6 +201,20 @@ private struct Screen: Codable {
         if handleDocument(k,index,inputs){return}
         let names=[text("first"),text("middle"),text("last")]
         switch k {
+        case "noticeOrder":
+            if let order=market.notifiedOrder(inputs["result"] ?? "") {openFlow(order)}
+            else {page="alerts";error="Order unavailable for this account."}
+        case "noticeAsk":
+            guard core.orders.indices.contains(index) else{return}
+            core.perform("open",value:index);page="core"
+        case "noticePurchase":
+            guard market.purchases.indices.contains(index) else{return}
+            if let b=market.issuedDocument(market.purchases[index]) {showBill(b.id)}
+            else {selected=index;page="invoice"}
+        case "chatAsk":
+            guard let room=ChatService.room(market,thread) else{return}
+            if room.buying {core.perform("open",value:room.order);page="core"}
+            else {page="chatRequest"}
         case "signin","signup":page=k;draft=[:];token=""
         case "auth":
             phone=Market.identity(text("login"))
@@ -355,7 +433,7 @@ private struct Screen: Codable {
             b.append(Block("period","Distance",distances[filters.distance],"filterDistance",distances,filters.distance))
             b.append(Block("period","Urgency",times[filters.urgency],"filterUrgency",times,filters.urgency))
             let jobs=ChatService.nearby(market,filter:filters)
-            if jobs.isEmpty{note("No nearby Asks match these filters.")}
+            if jobs.isEmpty{note("No nearby Asks. Increase the distance or change the category.")}
             for (i,job) in jobs.enumerated(){
                 card(job.title,job.description+"\n"+core.times[job.due]+" · "+ChatService.age(job.posted))
                 if !job.photos.isEmpty{b.append(Block("photos","","","",job.photos.map{$0.file}))}
@@ -371,12 +449,19 @@ private struct Screen: Codable {
                     field("Short message","message");button("Send response","respondNow")
                 } else{note("Set working days in your profile to respond.")}
             }
+        case "chatRequest":
+            if let room=ChatService.room(market,thread){
+                let r=market.members[room.buyer].desk.orders[room.order]
+                hero(room.title,room.area)
+                card(r.status,r.info+" · "+core.times[r.due])
+                if let photos=r.photos {b.append(Block("photos","","","",photos.map{$0.file}))}
+            }
         case "chats":
             hero("Chats","Conversations linked to your Asks and orders")
             b.append(Block("field","Search by name",chatQuery,"chatQuery"))
             button("Search","findChat",link:true)
             let rooms=ChatService.roomList(market,query:chatQuery)
-            if rooms.isEmpty {note("No chats found.")}
+            if rooms.isEmpty {note(chatQuery.isEmpty ? "Start a chat from an Ask response or order.":"No chats found. Clear the name and search again.")}
             for (i,r) in rooms.enumerated(){
                 let last=r.messages.last
                 b.append(Block("thread",r.name,r.blocked ? "Blocked":last?.preview ?? r.title,"openRoom",[r.avatar?.file ?? "",last?.stamp ?? "",String(r.blocked ? 0:r.unread)],i))
@@ -386,6 +471,7 @@ private struct Screen: Codable {
                 hero(room.name,room.subtitle)
                 card(price(room.quote.total),room.quote.info)
                 if market.trades.contains(where:{$0.thread==thread && ($0.placed != nil || $0.buyer==market.current)}){button("View order","chatOrder")}
+                else {button("View Ask","chatAsk",link:true)}
                 if room.pending && !room.blocked {
                     if room.buying {button("Accept offer","acceptOffer")}
                     else {field("New price · BIF","offer");button("Send offer","newPrice",link:true)}
@@ -432,10 +518,10 @@ private struct Screen: Codable {
             toggle("In-app notifications","notifications",market.me.notifications)
             if market.me.notifications {
                 button("Enable device notifications","enablePush",link:true)
-                for n in NotificationService.inbox(market){card(n.message,n.detail)}
-                if market.purchases.isEmpty && core.orders.isEmpty {note("No activity yet.")}
-                for r in core.orders where r.orderOnly != true {card(r.label,"\(r.quotes.count) quotes")}
-                for r in market.purchases {card(r.issued ? "Invoice ready":"Purchase",r.item)}
+                for n in NotificationService.inbox(market){b.append(Block("row",n.message,n.detail,"noticeOrder",[n.id]))}
+                if market.purchases.isEmpty && core.orders.isEmpty {note("No activity yet. Start an Ask to see updates here.")}
+                for (i,r) in core.orders.enumerated() where r.orderOnly != true {row(r.label,"\(r.quotes.count) quotes","noticeAsk",i)}
+                for (i,r) in market.purchases.enumerated(){row(r.issued ? "Invoice ready":"Purchase",r.item,"noticePurchase",i)}
             }
         case "settings":
             hero("Settings","Saved on this device")
@@ -481,7 +567,9 @@ private struct Screen: Codable {
                 button("Search","shopSearch",link:true)
                 if priceFilter.active {button("Clear filters","resetPrices",link:true)}
                 if !priceFilter.valid {note("Check your budget range.")}
-                for pair in market.search(shopQuery,filter:priceFilter){
+                let matches=market.search(shopQuery,filter:priceFilter)
+                if matches.isEmpty {note("No matches. Change your search or clear the filters.")}
+                for pair in matches{
                     guard let i=market.visible.firstIndex(where:{$0.1.id==pair.1.id}) else{continue}
                     let (seller,item)=pair
                     row(item.name,market.members[seller].profile.name+" · "+market.reputation(seller)+" · "+(item.bookable ? item.priceLabel(priceFilter):"Unavailable"),"details",i)
@@ -538,7 +626,7 @@ private struct Screen: Codable {
             if seller==market.current {note("Your listing · Edit in Shop owner")} else if item.bookable && (item.service ? !provider.days.isEmpty:item.remaining>0) {button(item.service ? "Book a slot":"Add to cart","purchase")}else{note("Unavailable")}
         case "historyBills":
             hero("History & invoices","All purchases on this device")
-            if market.purchases.isEmpty {note("No purchases yet.")}
+            if market.purchases.isEmpty {note("No purchases yet. Browse the Buyer tab to get started.")}
             for (i,r) in market.purchases.enumerated(){row(r.item,r.outcome+"\n"+r.provider+" · "+r.area+"\n"+Days.text(r.date)+" · "+price(r.total)+"\n"+(r.sample ? "Sample · ":"")+(r.issued ? "Document available":"No document issued"),"invoice",i)}
         case "invoice":
             if let r=invoice {
@@ -571,6 +659,7 @@ private struct Screen: Codable {
             let stats=market.stars(reviewedShop),provider=market.members[reviewedShop].profile
             hero(provider.name,market.reputation(reviewedShop))
             for i in (1...5).reversed(){note("\(i) ★   ·   \(stats.buckets[i-1])")}
+            if stats.count==0 {note("No ratings yet. Reviews appear after a completed purchase.")}
             saves(reviewedShop)
             for (i,r) in market.records.enumerated() where r.seller==reviewedShop {
                 guard let review=r.review else{continue}
@@ -592,6 +681,7 @@ private struct Screen: Codable {
             card(price(r.total),"Before tax "+price(r.amount)+"\nTaxes "+price(r.tax)+"\n\(r.entries.count) "+(r.entries.count==1 ? "transaction":"transactions"))
             note("Withholding · "+price(r.withholding))
             if r.entries.contains(where:{$0.sample}){note("Includes demo transactions.")}
+            if r.entries.isEmpty {note("Choose another period or activity to see transactions.")}
             card("AI suggested",market.insight(period,sales:sales))
             for (key,sum) in r.breakdown {card(key,price(sum))}
             b.append(Block("disabled","Download · Coming Soon"))
@@ -602,7 +692,7 @@ private struct Screen: Codable {
     }
 }
 private struct Display: Encodable {
-    let progress:Bool,orderPage:String,alerts:[String]
+    let restoreOffset:Int?,progress:Bool,orderPage:String,alerts:[OrderNotice]
     let unread:Int
     let state:Desk
     let tabs:[String]
@@ -625,7 +715,10 @@ public func hafi(_ state: UnsafePointer<CChar>, _ action: UnsafePointer<CChar>, 
     var ui:Screen
     var notices=0,viewer = -1
     if key=="start" {
-        ui=Screen(market:(try? dec.decode(Market.self,from:data)) ?? Market(old:try? dec.decode(Desk.self,from:data)))
+        if data.isEmpty {ui=Screen(market:Market())}
+        else if let saved=try? dec.decode(Market.self,from:data){ui=Screen(market:saved)}
+        else if let older=try? dec.decode(Desk.self,from:data){ui=Screen(market:Market(old:older))}
+        else {return nil} // Leave unreadable data intact so a retry cannot overwrite it.
         ui.market.installSeeds();ui.market.installOrderSamples();OrderService.reconcile(&ui.market)
     } else {
         guard let prior=try? dec.decode(Screen.self,from:data) else{return nil}
@@ -634,11 +727,11 @@ public func hafi(_ state: UnsafePointer<CChar>, _ action: UnsafePointer<CChar>, 
         if ui.signed {viewer=ui.market.current}
         OrderService.reconcile(&ui.market)
         let input=(try? dec.decode([String:String].self,from:Data(String(cString:field).utf8))) ?? [:]
-        ui.perform(key,Int(number),input)
+        ui.navigate(key,Int(number),input)
     }
     guard let session=try? enc.encode(ui),let store=try? enc.encode(ui.market) else{return nil}
-    let alerts=ui.signed && viewer==ui.market.current && ui.market.me.notifications ? ui.market.orderNotices.prefix(max(0,ui.market.orderNotices.count-notices)).filter{$0.user==viewer}.map{$0.message}:[]
-    let model=Display(progress:ui.page=="orders" && ui.flow.page=="processing",orderPage:ui.page=="orders" ? ui.flow.page:"",alerts:alerts,unread:ui.signed ? ChatService.unread(ui.market):0,state:ui.core,tabs:ui.core.tabs,tab:ui.tab,blocks:ui.blocks,message:ui.core.message,signed:ui.signed,back:ui.back,route:ui.page,invoice:ui.pdf,dueAmount:ui.bill?.amount ?? 0,session:String(decoding:session,as:UTF8.self),storage:String(decoding:store,as:UTF8.self))
+    let alerts=ui.signed && viewer==ui.market.current && ui.market.me.notifications ? ui.market.orderNotices.prefix(max(0,ui.market.orderNotices.count-notices)).filter{$0.user==viewer}:[]
+    let model=Display(restoreOffset:ui.restoreOffset,progress:ui.page=="orders" && ui.flow.page=="processing",orderPage:ui.page=="orders" ? ui.flow.page:"",alerts:alerts,unread:ui.signed ? ChatService.unread(ui.market):0,state:ui.core,tabs:ui.core.tabs,tab:ui.tab,blocks:ui.blocks,message:ui.core.message,signed:ui.signed,back:ui.back,route:ui.page,invoice:ui.pdf,dueAmount:ui.bill?.amount ?? 0,session:String(decoding:session,as:UTF8.self),storage:String(decoding:store,as:UTF8.self))
     guard let bytes=try? enc.encode(model) else{return nil}
     return strdup(String(decoding:bytes,as:UTF8.self))
 }
@@ -681,14 +774,16 @@ private extension Screen {
         case "clearDates":billFilters=BillFilter()
         case "showDocument":if billList.indices.contains(index){showBill(billList[index].id)}
         case "historyDocument":
-            if let r=invoice,let b=market.documents.first(where:{$0.reference==(r.askID ?? r.id) && $0.kind != .credit && $0.issued != nil}){
+            if let r=invoice,let b=market.issuedDocument(r){
                 billingSales=false;billFilters=BillFilter();showBill(b.id)
             }
         case "createDocument":page="unbilled"
         case "draftOrder":
             let orders=InvoiceService.unbilled(market)
             if orders.indices.contains(index),let id=InvoiceService.manual(&market,order:orders[index].id){showBill(id)}
-        case "billRef":page="orderRef"
+        case "billRef":
+            if let b=bill,let order=market.linkedOrder(b) {openFlow(order)}
+            else {page="orderRef"}
         case "document":page="document"
         case "billLanguage":billFrench=index==1
         case "method":paymentMethod=PayMethod(rawValue:index) ?? .cash
@@ -736,7 +831,7 @@ private extension Screen {
             if billFilters.from != nil || billFilters.through != nil || billFilters.seller != nil || billFilters.status != 0 {button("Reset filters","clearDates")}
             if billingSales{button("Create from completed order","createDocument",primary:true)}
             let bills=billList
-            if bills.isEmpty {note("No matching documents.")}
+            if bills.isEmpty {note("No matching documents. Reset filters or check back after an order is paid.")}
             for (i,b) in bills.enumerated(){
                 let label=billingSales ? b.customer.name:b.vendor.shop
                 let detail=b.kind.label(false)+" · "+b.state.label(false)+"\n"+(b.number ?? b.ref(false))+"\n"+Days.text(b.date)+" · "+b.money(b.total)
@@ -745,7 +840,7 @@ private extension Screen {
         }else if page=="unbilled"{
             blocks.append(Block("hero","Completed orders","Choose an order to prepare a draft."))
             let orders=InvoiceService.unbilled(market)
-            if orders.isEmpty{note("No unbilled orders.")}
+            if orders.isEmpty{note("No unbilled orders. Complete an order first.")}
             for (i,r) in orders.enumerated(){
                 blocks.append(Block("row",r.item,market.members[r.buyer].fullName+" · "+Days.text(r.date),"draftOrder",[],i))
             }
