@@ -439,7 +439,12 @@ public final class MainActivity extends Activity {
         }
         add(group,head,0);
         int start=b.getInt("index"), length=Integer.parseInt(b.getString("detail"));
-        String days=b.getJSONArray("items").toString();
+        JSONArray flags=b.getJSONArray("items");
+        String days="",busy="";
+        for(int i=0;i<flags.length();i++){
+            String part=flags.optString(i);
+            if(part.startsWith("busy:"))busy=part.substring(5);else days+=part;
+        }
         for(int week=-1;week*7<start+length;week++){
             LinearLayout line=row(false);
             for(int day=0;day<7;day++){
@@ -447,11 +452,18 @@ public final class MainActivity extends Activity {
                 boolean active=valid&&days.contains(""+day);
                 String label=week==-1?new String[]{"M","T","W","T","F","S","S"}[day]:valid?String.valueOf(num):"";
                 TextView cell=pill(label,active?GREEN:MUTED,active?MINT:WHITE,0,32,13);
+                if(week>=0 && valid && num<=busy.length()){
+                    char held=busy.charAt(num-1);
+                    if(held=='2'||held=='1'){
+                        cell.setBackground(bg(held=='2'?0xffd6dadd:0xffffd9a5,12,0));
+                        cell.setContentDescription(label+(held=='2'?" fully booked":" partly booked"));
+                    }
+                }
                 weight(line,cell,2);
             }
             add(group,line,4);
         }
-        add(group,txt("Green dates are regular working days",12,GREEN,false),10);
+        add(group,txt("Green · Working     Orange · Partial     Gray · Booked",12,GREEN,false),10);
         add(body,group,15);
     }
     void drawScreen() throws JSONException {
@@ -589,8 +601,8 @@ public final class MainActivity extends Activity {
                 box.setContentDescription(title);
                 if(a.equals("secret"))box.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
                 if(a.equals("login")&&view.optString("route").equals("signup"))box.setInputType(InputType.TYPE_CLASS_PHONE);
-                if(a.equals("stock")||a.endsWith("Fee")||a.equals("price")||a.equals("discount")||a.equals("withholding")||a.equals("received")||a.equals("offer")||a.equals("otp"))box.setInputType(InputType.TYPE_CLASS_NUMBER);
-                if(a.equals("rate"))box.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
+                if(a.equals("ratePrice")||a.equals("rateDays")||a.equals("rateMin")||a.equals("priceLow")||a.equals("priceHigh")||a.equals("stock")||a.endsWith("Fee")||a.equals("price")||a.equals("discount")||a.equals("withholding")||a.equals("received")||a.equals("offer")||a.equals("otp"))box.setInputType(InputType.TYPE_CLASS_NUMBER);
+                if(a.equals("rate")||a.equals("rateVAT"))box.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
                 box.setFilters(new InputFilter[]{new InputFilter.LengthFilter(a.equals("description")||a.equals("askText")?600:150)});
                 fields.put(a,box);add(body,box,6);break;
             }

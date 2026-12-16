@@ -11,6 +11,8 @@ private struct Screen: Codable {
     var draft=[String:String]()
     var phone="",token="",error=""
     var listing=Listing()
+    var rateEdit:RateDraft?,pricingID:String?
+    var priceFilter=RateFilter()
     var thread="",chatOrigin="core",chatQuery="",jobID="",slot=0
     var filters=NearbyFilters()
     var requestTabs:Block {Block("choice","","","requestTabs",["My Asks","Nearby Asks"],page=="nearby" ? 1:0)}
@@ -29,6 +31,7 @@ private struct Screen: Codable {
     }
     var back:String {
         switch page {
+        case "rateEditor":return "cancelRate"
         case "orders":return flow.back ? "o.back":"shop"
         case "documents":return "shop"
         case "document","unbilled":return returnToOrder ? "resumeOrder":"documents"
@@ -122,6 +125,12 @@ private struct Screen: Codable {
         if page=="core",let input=inputs["core"] {
             if core.page=="ask" {core.part=input}
             if core.page=="quote"{core.price=input}
+        }
+        if signed && page=="rateEditor" && rateAction(k,index,inputs){return}
+        if page=="shop" && buyer {
+            if let low=inputs["priceLow"] {priceFilter.low=low}
+            if let high=inputs["priceHigh"] {priceFilter.high=high}
+            if let q=inputs["query"] {shopQuery=q}
         }
         if page != "core" {for (k,v) in inputs where !["result","nameHint","red","green","blue","core","secret","otp"].contains(k){draft[k]=v}}
         func text(_ name:String)->String {(draft[name] ?? "").trimmingCharacters(in:.whitespacesAndNewlines)}
@@ -251,6 +260,21 @@ private struct Screen: Codable {
             guard !listing.name.isEmpty else{error="Enter a name first.";return}
             let generated=AIService.describe(listing,area:market.shop.area)
             draft["summary"]=generated.0;draft["description"]=generated.1;listing.generated=true
+        case "rateFilter":priceFilter.type=index
+        case "resetPrices":priceFilter=RateFilter()
+        case "selectDuration":
+            let item=market.visible[selected].1
+            if item.activeRates.indices.contains(index) {pricingID=item.activeRates[index].id}
+        case "newRate","editRate":
+            if k=="editRate",let options=listing.rates,options.indices.contains(index) {rateEdit=RateDraft(options[index])}
+            else {
+                let used=Set((listing.rates ?? []).map{$0.package})
+                let unit=RateUnit.allCases.first{!used.contains($0.rawValue)} ?? .day
+                rateEdit=RateDraft(ServiceRate(unit:unit,price:0,tax:Listing.parseRate(text("rate")) ?? listing.rate))
+            }
+            page="rateEditor"
+        case "toggleRate":
+            if let rates=listing.rates,rates.indices.contains(index){listing.rates?[index].enabled.toggle()}
         case "kind":listing.service=index==0
         case "availability":listing.available.toggle()
         case "publish":listing.enabled.toggle()
@@ -262,14 +286,17 @@ private struct Screen: Codable {
                 guard let count=Int(text("stock")),(market.reserved(listing.id)...999999999).contains(count) else{error="Check stock and pending orders.";return}
                 listing.stock=count
             }
+            listing.syncBasePrice()
             if market.canSave(listing) {market.save(listing);page="shop";draft=[:]}else{error="Check price, tax and stock. Keep the listing type for open orders."}
         case "toggle":market.shop.listings[index].enabled.toggle()
         case "remove":if market.inUse(market.shop.listings[index].id){error="Finish open orders before removing this listing."}else{market.shop.listings.remove(at:index)}
-        case "details":selected=index;page=k;month=Days.start(Days.today)
+        case "details":selected=index;pricingID=market.visible[index].1.cheapest(priceFilter)?.id;page=k;month=Days.start(Days.today)
         case "purchase":
             let (seller,item)=market.visible[selected]
             guard seller != market.current else{return}
-            flow=OrderFlow();flow.product(&market,seller,item);page="orders";draft=[:]
+            flow=OrderFlow();flow.product(&market,seller,item)
+            if let i=item.activeRates.firstIndex(where:{$0.id==pricingID}) {flow.update(&market,"o.option",i)}
+            page="orders";draft=[:]
         case "invoice":selected=index;page=k
         case "period":period=index
         case "sales":sales=index==1
@@ -283,6 +310,7 @@ private struct Screen: Codable {
         }
     }
     var blocks:[Block] {
+        if page=="rateEditor" {return rateBlocks()}
         if page=="orders" {return flow.blocks(market)}
         if ["document","documents","unbilled","orderRef"].contains(page){return documentBlocks()}
         if page=="core" && core.page=="ask"{return askBlocks}
@@ -306,8 +334,10 @@ private struct Screen: Codable {
         func field(_ label:String,_ key:String){b.append(Block("field",label,draft[key] ?? "",key))}
         func toggle(_ label:String,_ key:String,_ value:Bool){b.append(Block("switch",label,"",key,[],value ? 1:0))}
         func person(){field("First name","first");field("Middle name (optional)","middle");field("Last name","last")}
-        func calendar(_ p:Provider){
-            b.append(Block("calendar",Days.text(month,monthOnly:true),String(Days.start(month,1)-month),"month",p.days.map{String($0)},Days.weekday(month)))
+        func calendar(_ p:Provider,_ seller:Int?=nil){
+            let busy=market.blockedHours(seller ?? market.current)
+            let states=(month..<Days.start(month,1)).map{String(BookingCalendar.dayState($0,busy))}
+            b.append(Block("calendar",Days.text(month,monthOnly:true),String(states.count),"month",p.days.map{String($0)}+["busy:"+states.joined()],Days.weekday(month)))
         }
         func saves(_ id:Int){
             if id != market.current {
@@ -444,16 +474,22 @@ private struct Screen: Codable {
                 row("History & invoices","Where you spent · Download PDFs","historyBills")
                 row("Reports","Spending and taxes","reports")
                 b.append(Block("field","Search shops or services",shopQuery,"query"))
+                b.append(Block("period","Pricing type",RateFilter.names[priceFilter.type],"rateFilter",RateFilter.names,priceFilter.type))
+                b.append(Block("field","Minimum · FBu",priceFilter.low,"priceLow"))
+                b.append(Block("field","Maximum · FBu",priceFilter.high,"priceHigh"))
+                note("Minimum booking total including VAT")
                 button("Search","shopSearch",link:true)
-                for pair in market.search(shopQuery){
+                if priceFilter.active {button("Clear filters","resetPrices",link:true)}
+                if !priceFilter.valid {note("Check your budget range.")}
+                for pair in market.search(shopQuery,filter:priceFilter){
                     guard let i=market.visible.firstIndex(where:{$0.1.id==pair.1.id}) else{continue}
                     let (seller,item)=pair
-                    row(item.name,market.members[seller].profile.name+" · "+market.reputation(seller)+" · "+(item.available ? price(item.total):"Unavailable"),"details",i)
+                    row(item.name,market.members[seller].profile.name+" · "+market.reputation(seller)+" · "+(item.bookable ? item.priceLabel(priceFilter):"Unavailable"),"details",i)
                 }
             }else{
                 button("Add listing","add")
                 for (i,item) in market.shop.listings.enumerated(){
-                    row(item.name,item.kind+" · "+item.status+" · "+price(item.total),"edit",i)
+                    row(item.name,item.kind+" · "+item.status+" · "+item.priceLabel(),"edit",i)
                     b.append(Block("manage",item.enabled ? "Disable":"Enable","","",[],i))
                 }
                 row("Shop reviews",market.reputation(market.current),"reviews",market.current)
@@ -471,7 +507,17 @@ private struct Screen: Codable {
             button("Generate with AI","generate",link:true)
             if listing.generated==true {note("AI suggested · Edit both descriptions below")}
             if !listing.service{field("Units in stock","stock")}
-            field("Short description","summary");field("Description","description");field("Price before tax · BIF","price");field("Unit (e.g. hour, bag)","unit");field("Discount per unit · FBu","discount");field("Taxes · %","rate")
+            field("Short description","summary");field("Description","description")
+            if listing.service {
+                for (i,r) in (listing.rates ?? []).enumerated(){
+                    row(r.title,r.display()+"\n"+r.detail,"editRate",i)
+                    button(r.enabled ? "Disable "+r.package:"Enable "+r.package,"toggleRate",i,link:true)
+                }
+                button("Add duration","newRate",link:true)
+            }
+            if !listing.timed {
+                field("Price before tax · BIF","price");field("Unit (e.g. hour, bag)","unit");field("Discount per unit · FBu","discount");field("Taxes · %","rate")
+            }
             toggle("Available","availability",listing.available);toggle("Listing enabled","publish",listing.enabled)
             button("Save listing","saveListing")
         case "details":
@@ -482,9 +528,14 @@ private struct Screen: Codable {
             note("Service · "+market.stars(seller,item:item.id).label)
             if let photo=item.photo{b.append(Block("photos","","","",[photo.file]))}
             card(item.summary,item.details)
-            card(price(item.total),"Subtotal "+price(item.net)+" · Taxes "+item.percent+"%  "+price(item.tax))
-            calendar(provider)
-            if seller==market.current {note("Your listing · Edit in Shop owner")} else if item.available && (item.service ? !provider.days.isEmpty:item.remaining>0) {button(item.service ? "Book a slot":"Add to cart","purchase")}else{note("Unavailable")}
+            if item.timed {
+                note("Choose a duration · Starting totals use today’s date")
+                for (i,r) in item.activeRates.enumerated(){
+                    row((pricingID==r.id ? "✓ ":"")+r.title,r.display()+"\n"+r.detail,"selectDuration",i)
+                }
+            }else {card(price(item.total),"Subtotal "+price(item.net)+" · Taxes "+item.percent+"%  "+price(item.tax))}
+            calendar(provider,seller)
+            if seller==market.current {note("Your listing · Edit in Shop owner")} else if item.bookable && (item.service ? !provider.days.isEmpty:item.remaining>0) {button(item.service ? "Book a slot":"Add to cart","purchase")}else{note("Unavailable")}
         case "historyBills":
             hero("History & invoices","All purchases on this device")
             if market.purchases.isEmpty {note("No purchases yet.")}
@@ -532,7 +583,7 @@ private struct Screen: Codable {
                     else {button("Report fake review","flagFake",i,link:true);button("Report abuse","flagAbuse",i,link:true)}
                 }
             }
-            calendar(provider)
+            calendar(provider,reviewedShop)
         case "reports":
             let r=market.report(period,sales:sales)
             hero("Reports",r.label)
@@ -800,5 +851,50 @@ private extension Screen {
         }
         flow.update(&market,key,index)
         return true
+    }
+}
+
+private extension Screen {
+    mutating func rateAction(_ key:String,_ index:Int,_ input:[String:String])->Bool {
+        guard var d=rateEdit else{return false}
+        d.price=input["ratePrice"] ?? d.price;d.percent=input["rateVAT"] ?? d.percent
+        d.days=input["rateDays"] ?? d.days;d.note=input["rateNote"] ?? d.note
+        d.minimum=input["rateMin"] ?? d.minimum
+        switch key {
+        case "rateType":d.unit=RateUnit.allCases[index]
+        case "rateMode":d.automatic=index==1
+        case "rateOn":d.enabled.toggle()
+        case "rateRemove":listing.rates?.removeAll{$0.id==d.id};page="editor"
+        case "cancelRate":page="editor"
+        case "ratePreview":break
+        case "saveRate":
+            if let issue=d.problem(listing){error=issue}
+            else if let value=d.value {listing.put(value);page="editor"}
+        default:return false
+        }
+        rateEdit=page=="rateEditor" ? d:nil
+        return true
+    }
+    func rateBlocks()->[Block] {
+        guard let d=rateEdit else{return []}
+        let units=RateUnit.allCases.map{$0.rawValue.capitalized}
+        var b=[Block("hero","Duration price","One rate per duration")]
+        if !error.isEmpty {b.append(Block("error",error))}
+        b.append(Block("period","Duration",d.unit.rawValue.capitalized,"rateType",units,RateUnit.allCases.firstIndex(of:d.unit) ?? 0))
+        if d.unit == .day {b.append(Block("field","Days per package",d.days,"rateDays"))}
+        if d.unit != .hour {
+            b.append(Block("choice","Pricing","","rateMode",["Manual price","Auto calculate"],d.automatic ? 1:0))
+        }
+        if d.automatic && d.unit != .hour {b.append(Block("note","Daily rate × actual calendar days. Preview uses today’s date."))}
+        b.append(Block("field",d.automatic && d.unit != .hour ? "Daily price · FBu":"Price · FBu",d.price,"ratePrice"))
+        b.append(Block("field","VAT · %",d.percent,"rateVAT"))
+        b.append(Block("field","Minimum units (default 1)",d.minimum,"rateMin"))
+        b.append(Block("field","Short note (optional)",d.note,"rateNote"))
+        b.append(Block("switch","Available to book","","rateOn",[],d.enabled ? 1:0))
+        b.append(Block("link","Calculate preview","","ratePreview"))
+        if let rate=d.value {b.append(Block("card",rate.display(),rate.detail))}
+        b.append(Block("button","Save duration","","saveRate"))
+        if listing.rates?.contains(where:{$0.id==d.id})==true {b.append(Block("link","Remove duration","","rateRemove"))}
+        return b
     }
 }
