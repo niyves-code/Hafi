@@ -3,7 +3,7 @@ import Foundation
 // The only fixture source. Replace this bootstrap when accounts come from the server.
 extension Market {
     mutating func installSeeds(today:Int=Days.today) {
-        defer {installReviews(today)}
+        defer {installReviews(today);installChats(today)}
         guard seedVersion == nil else{return}
         let daily=Array(0...6), weekdays=Array(0...4), regular=Array(0...5)
         func item(_ name:String,_ summary:String,_ price:Int,_ rate:Int=0,goods:Bool=false,disabled:Bool=false)->Listing {
@@ -104,5 +104,43 @@ extension Market {
             records.append(order)
         }
         seedVersion=3
+    }
+
+    private mutating func installChats(_ today:Int) {
+        guard seedVersion==3 else{return}
+        let now=Date().timeIntervalSince1970
+        let ids=members.indices.filter{$0==0 || members[$0].identity.isEmpty}
+        for b in members.indices {
+            for i in members[b].desk.orders.indices {
+                var r=members[b].desk.orders[i]
+                r.key=UUID().uuidString
+                r.posted=Days.date(r.date ?? today).timeIntervalSince1970
+                for j in r.quotes.indices {
+                    if let texts=r.quotes[j].chat, r.quotes[j].seller != nil {
+                        r.quotes[j].thread=UUID().uuidString
+                        r.quotes[j].messages=texts.map{ChatMessage(sender:b,body:$0,read:true)}
+                    }
+                }
+                members[b].desk.orders[i]=r
+            }
+        }
+        let nearby:[(Int,String,String,String,Double,Int)]=[
+            (1,"Replace a kitchen socket","Electrical","Kinama",0.6,0),
+            (3,"Moto ride to the market","Transport","Kamenge",2.4,1),
+            (6,"Check motorcycle brakes","Mechanic","Ngagara",3.1,2),
+            (8,"Lumitel data bundle","Mobile & data","Kinama",0.9,0),
+            (9,"Two bags of cement","Building materials","Kamenge",1.7,1),
+            (12,"Local rice, 5 kg","Groceries","Mutanga",4.4,2)]
+        for (i,d) in nearby.enumerated(){
+            let r=Request(part:d.1,amount:1,area:d.3+" · House 12",due:d.5,key:UUID().uuidString,posted:now-Double(180+i*480),distance:d.4,category:d.2,date:today)
+            members[ids[d.0]].desk.orders.append(r)
+        }
+        for (i,entry) in [(10,"I can reserve both bags for you."),(6,"Thank you for riding with me!"),(2,"Is the new socket working well?")].enumerated(){
+            let seller=ids[entry.0]
+            guard let j=members[0].desk.orders.firstIndex(where:{$0.quotes.first?.seller==seller && $0.quotes.first?.thread==nil}) else{continue}
+            members[0].desk.orders[j].quotes[0].thread=UUID().uuidString
+            members[0].desk.orders[j].quotes[0].messages=[ChatMessage(sender:seller,body:entry.1,time:now-Double(360+i*2700),read:i==2)]
+        }
+        seedVersion=4
     }
 }

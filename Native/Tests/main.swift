@@ -162,3 +162,36 @@ var high=Stars(buckets:[0,0,0,40,160]),single=Stars(buckets:[0,0,0,0,1])
 precondition(high.quality>single.quality && high.top && !single.top)
 precondition(social.shop.opened==nil)
 print("Verified purchase ratings, seven-day edits, owner replies, reports, saves and ranking passed.")
+
+var local=Market()
+precondition(ChatService.unread(local)==2 && ChatService.nearby(local).count>=6)
+precondition(ChatService.nearby(local).allSatisfy{$0.buyer != local.current && !$0.area.contains("House")})
+let near=NearbyFilters(category:1,distance:0,urgency:1)
+let job=ChatService.nearby(local,filter:near)[0]
+let day=ChatService.slots(local.shop)[0]
+precondition(ChatService.respond(&local,job,price:0,slot:day,text:"Hello")==nil)
+precondition(ChatService.respond(&local,job,price:20000,slot:"off",text:"Hello")==nil)
+let thread=ChatService.respond(&local,job,price:22000,slot:day,text:"I can help.")!
+precondition(!ChatService.room(local,thread)!.area.contains("House"))
+precondition(ChatService.send(&local,thread,offer:21000))
+precondition(!ChatService.accept(&local,thread))
+local.current=job.buyer
+precondition(ChatService.room(local,thread)!.unread==2)
+ChatService.markRead(&local,thread)
+precondition(ChatService.room(local,thread)!.unread==0)
+precondition(!ChatService.send(&local,thread,location:"1.2,3.4"))
+precondition(!ChatService.send(&local,thread,offer:1))
+precondition(ChatService.accept(&local,thread))
+precondition(ChatService.send(&local,thread,location:"1.2,3.4"))
+precondition(ChatService.send(&local,thread,audio:"sample.m4a"))
+local.current=0
+precondition(ChatService.room(local,thread)!.area.contains("House"))
+precondition(ChatService.room(local,thread)!.quote.total==21000)
+precondition(!ChatService.nearby(local).contains{$0.id==job.id})
+ChatService.report(&local,thread);ChatService.toggleBlock(&local,thread)
+precondition(!ChatService.send(&local,thread,text:"blocked"))
+local.current=job.buyer
+precondition(!ChatService.send(&local,thread,text:"blocked"))
+local.current=5
+precondition(ChatService.room(local,thread)==nil && !ChatService.send(&local,thread,text:"third party"))
+print("Nearby filters, seller reply, chat privacy, negotiation, badge and address gating passed.")

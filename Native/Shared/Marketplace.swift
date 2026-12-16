@@ -72,6 +72,7 @@ struct Provider: Codable, Equatable {
     var days:[Int] = [0,1,2,3,4]
     var listings:[Listing] = []
     var stars:Double?, km:Double?
+    var avatar:Attachment?
     var sampleCounts:[Int]?, opened:Int?
     var reputation:String {
         guard let stars,let km else{return "New provider"}
@@ -87,6 +88,7 @@ struct Member: Codable, Equatable {
     var identity:String, verifier:String, first:String, middle:String, last:String
     var profile:Provider
     var desk = Desk(english:true)
+    var blocked:Set<Int>?,reported:Set<Int>?
     var bookmarks:Set<Int>?, favorites:Set<Int>?
     var notifications = true
     var fullName:String {[first,middle,last].filter{!$0.isEmpty}.joined(separator:" ")}

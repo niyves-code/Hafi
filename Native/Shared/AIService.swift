@@ -216,7 +216,7 @@ extension AIService {
 extension Market {
     func matches(_ draft:AskDraft,today:Int=Days.today)->[Match] {
         guard !draft.query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !draft.photos.isEmpty else{return []}
-        let offers=visible.filter{$0.0 != current}.map{($0.0,members[$0.0].profile,$0.1,score($0.0,$0.1,today))}
+        let offers=visible.filter{$0.0 != current && !ChatService.blocked(self,$0.0)}.map{($0.0,members[$0.0].profile,$0.1,score($0.0,$0.1,today))}
         return AIService.match(draft,offers:offers,history:purchases,asks:desk.orders,today:today)
     }
     mutating func submit(_ draft:AskDraft) {
@@ -226,7 +226,7 @@ extension Market {
         if draft.target != nil && offers.isEmpty {desk.warning="Provider unavailable. Review your matches.";return}
         let name=draft.query.trimmingCharacters(in:.whitespacesAndNewlines)
         let address=draft.address.trimmingCharacters(in:.whitespacesAndNewlines)
-        let request=Request(part:name,amount:draft.count,area:address.isEmpty ? desk.zones[desk.area]:address,due:draft.urgency,quotes:offers.map{$0.quote},category:draft.category,date:Days.today,photos:draft.photos,budget:draft.budget)
+        let request=Request(part:name,amount:draft.count,area:address.isEmpty ? desk.zones[desk.area]:address,due:draft.urgency,quotes:offers.map{$0.quote},key:UUID().uuidString,posted:Date().timeIntervalSince1970,direct:draft.target,category:draft.category,date:Days.today,photos:draft.photos,budget:draft.budget)
         desk.orders.insert(request,at:0)
         desk.savedDraft=nil
         desk.perform("open",value:0)

@@ -4,6 +4,7 @@ struct Quote: Codable, Equatable {
     var shop: String
     var total: Int
     var minutes: Int
+    var thread:String?, messages:[ChatMessage]?
     var listingID:String?
     var manual:Bool?
     var seller:Int?, km:Double?, availability:String?, tax:Int?, reason:String?, chat:[String]?
@@ -17,6 +18,7 @@ struct Request: Codable, Equatable {
     var quotes: [Quote] = []
     var chosen: Int?
     var collected: Bool?
+    var key:String?,posted:Double?,distance:Double?,direct:Int?
     var category:String?, date:Int?, photos:[Attachment]?, budget:String?
     var status:String { !pending ? "Closed" : quotes.isEmpty ? "Open":"Has responses" }
     var info:String {[category,amount>1 ? "Qty \(amount)":nil,budget,date.map{Days.text($0)}].compactMap{$0}.filter{!$0.isEmpty}.joined(separator:" · ")}
