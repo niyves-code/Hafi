@@ -103,7 +103,7 @@ struct AskComposer:View {
                             HStack(alignment:.top) {
                                 VStack(alignment:.leading,spacing:6) {
                                     Text(q.shop).font(.headline)
-                                    Text(desk.money(q.total)+" · "+market.members[id].profile.reputation).font(.subheadline)
+                                    Text(desk.money(q.total)+" · "+market.reputation(id)).font(.subheadline)
                                     Text(q.reason ?? "").font(.footnote).foregroundStyle(match.warning==nil ? Color.secondary:Color.orange)
                                 }
                                 Spacer()

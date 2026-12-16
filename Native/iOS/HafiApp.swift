@@ -287,6 +287,7 @@ struct HafiView: View {
                 NavigationLink { ProfileEditor(market:$market) } label:{
                     Label {VStack(alignment:.leading){ Text(t("Profil","Profile")).font(.headline); Text(market.me.fullName).font(.subheadline).foregroundStyle(.secondary)}} icon:{Image(systemName:"person.crop.circle.fill").font(.title)}
                 }
+                NavigationLink {FavoritesView(market:$market)} label:{Label("Favorites",systemImage:"heart")}
                 NavigationLink { Alerts(market:$market) } label:{Label("Notifications",systemImage:"bell")}
                 NavigationLink { Reports(market:$market) } label:{Label(t("Rapports","Reports"),systemImage:"chart.bar")}
                 NavigationLink { PurchaseHistory(market:$market) } label:{Label(t("Achats et factures","Purchases & invoices"),systemImage:"doc.text")}

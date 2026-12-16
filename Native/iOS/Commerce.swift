@@ -70,6 +70,7 @@ struct ShopHome:View {
     @Binding var market:Market
     @Binding var buyer:Bool
     let reply:(Int)->Void
+    @State private var query=""
     @State private var editor:Listing?
     @State private var removing:Listing?
     @State private var viewing:Listing?
@@ -98,6 +99,7 @@ struct ShopHome:View {
                 Label {VStack(alignment:.leading){Text(market.shop.name).font(.headline);Text(market.shop.area+" · Edit profile").font(.caption).foregroundStyle(.secondary)}} icon:{Image(systemName:"storefront.fill")}
             }
             DisclosureGroup("Working calendar"){WorkCalendar(provider:market.shop)}
+            NavigationLink {ShopReviews(market:$market,seller:market.current)} label:{Label("Shop reviews",systemImage:"star")}
             NavigationLink { Reports(market:$market,sales:true) } label:{Label("Sales & taxes",systemImage:"chart.bar")}
         }
         Section("My listings") {
@@ -137,14 +139,15 @@ struct ShopHome:View {
             NavigationLink {Reports(market:$market)} label:{Label("Reports",systemImage:"chart.bar")}
         }
         Section("Services & goods") {
-            ForEach(market.visible.map{$0.1}){item in
+            TextField("Search shops or services",text:$query).submitLabel(.search)
+            ForEach(market.search(query).map{$0.1}){item in
                 if let i=market.visible.first(where:{$0.1.id==item.id})?.0 {
                     Button {viewing=item} label:{
                         HStack(spacing:13) {
                             Image(systemName:item.service ? "wrench.and.screwdriver.fill":"shippingbox.fill").frame(width:40,height:40).background(Color.hafi.opacity(0.12),in:Circle()).foregroundStyle(Color.hafi)
                             VStack(alignment:.leading,spacing:4) {
                                 Text(item.name).font(.headline)
-                                Text(market.members[i].profile.name+" · "+market.members[i].profile.area+" · "+market.members[i].profile.reputation).font(.caption).foregroundStyle(.secondary)
+                                Text(market.members[i].profile.name+" · "+market.members[i].profile.area+" · "+market.reputation(i)).font(.caption).foregroundStyle(.secondary)
                                 Text(item.available ? bif(item.total):"Unavailable").font(.subheadline.weight(.medium)).foregroundStyle(Color.hafi)
                             }
                             Spacer()
@@ -226,7 +229,9 @@ struct ListingDetail:View {
                 }
             }
             Section(shop.name+" · "+shop.area){
-                Text(shop.reputation)
+                SaveShop(market:$market,seller:seller)
+                NavigationLink {ShopReviews(market:$market,seller:seller)} label:{Text(market.reputation(seller))}
+                Text("Service · "+market.stars(seller,item:item.id).label).font(.caption)
                 WorkCalendar(provider:shop)
             }
         }.navigationTitle(item.kind).navigationBarTitleDisplayMode(.inline)
@@ -267,7 +272,7 @@ struct PurchaseHistory:View {
         List {
             if market.purchases.isEmpty {ContentUnavailableView("No purchases yet",systemImage:"receipt")}
             ForEach(market.purchases){r in
-                NavigationLink {ReceiptView(record:r)} label:{
+                NavigationLink {ReceiptView(market:$market,id:r.id)} label:{
                     VStack(alignment:.leading,spacing:6) {
                         Text(r.item).font(.headline)
                         Text(r.provider+" · "+r.area).foregroundStyle(.secondary)
@@ -331,7 +336,9 @@ struct InvoiceFile: FileDocument {
     func fileWrapper(configuration:WriteConfiguration)throws->FileWrapper{FileWrapper(regularFileWithContents:pdf)}
 }
 struct ReceiptView:View {
-    let record:Record
+    @Binding var market:Market
+    let id:String
+    var record:Record {market.purchases.first{$0.id==id}!}
     @State private var export=false
     @State private var result=""
     var body:some View {
@@ -347,6 +354,12 @@ struct ReceiptView:View {
                 }
                 LabeledContent("Total",value:bif(record.total)).bold()
             } header:{Text(record.issued ? "Demo invoice "+record.title:"No invoice issued")}
+            if market.eligible(record){
+                NavigationLink {RatingForm(market:$market,order:record)} label:{Label(record.review==nil ? "Rate purchase":"Edit rating",systemImage:"star")}
+            }
+            if market.members.indices.contains(record.seller) {
+                NavigationLink("Shop reviews"){ShopReviews(market:$market,seller:record.seller)}
+            }
             if record.issued{
                 Button {export=true} label:{Label("Download invoice · PDF",systemImage:"arrow.down.doc")}
                     .fileExporter(isPresented:$export,document:InvoiceFile(record),contentType:.pdf,defaultFilename:record.title){completion in

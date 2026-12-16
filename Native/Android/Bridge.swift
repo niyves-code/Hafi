@@ -7,6 +7,8 @@ private struct Screen: Codable {
     var phone="",token="",error=""
     var listing=Listing()
     var selected=0
+    var shopQuery="", reviewOrigin="shop", reviewedShop=0
+    var rating=0,serviceRating=0, reviewPhoto:Attachment?
     var origin="more"
     var signed:Bool { !["signin","signup","otp","names"].contains(page) }
     var core:Desk {get{market.desk} set{market.desk=newValue}}
@@ -19,6 +21,9 @@ private struct Screen: Codable {
     var back:String {
         switch page {
         case "chat":return "conversationBack"
+        case "reviews":return "reviewsBack"
+        case "rating":return "ratingBack"
+        case "favorites":return "more"
         case "signin":return "exit"
         case "signup":return "signin"
         case "otp":return "signup"
@@ -87,8 +92,7 @@ private struct Screen: Codable {
             for match in matches {
                 let q=match.quote
                 guard let seller=q.seller else{continue}
-                let provider=market.members[seller].profile
-                let detail=core.money(q.total)+" · "+provider.reputation+"\n"+(q.reason ?? "")
+                let detail=core.money(q.total)+" · "+market.reputation(seller)+"\n"+(q.reason ?? "")
                 b.append(Block(match.days==7 ? "card":"row",(d.target==seller ? "✓ ":"")+q.shop,detail,"target",[],seller))
             }
         }
@@ -149,8 +153,29 @@ private struct Screen: Codable {
         case "chat":page="chat";selected=index;draft=[:]
         case "conversationBack":page="core";draft=[:]
         case "sendChat":core.chat(selected,text("message"));draft=[:]
-        case "attached":listing.photo=attachment(inputs)
-        case "removePhoto":listing.photo=nil
+        case "attached":
+            if page=="rating"{reviewPhoto=attachment(inputs)}else{listing.photo=attachment(inputs)}
+        case "removePhoto":if page=="rating"{reviewPhoto=nil}else{listing.photo=nil}
+        case "shopSearch":shopQuery=text("query")
+        case "favorites":page=k
+        case "heart","bookmark":market.toggleSave(index,favorite:k=="heart")
+        case "again":market.askAgain(index);page="core";draft=[:]
+        case "reviews":reviewOrigin=page;reviewedShop=index;page=k;draft=[:];month=Days.start(Days.today)
+        case "reviewsBack":page=reviewOrigin;draft=[:]
+        case "flagFake","flagAbuse":market.reportReview(market.records[index].id,k=="flagFake" ? "Fake":"Abusive")
+        case "ownerReply":
+            if !market.replyReview(market.records[index].id,text("reply"+String(index))){error="Enter a reply. Only one reply per review."}
+        case "rating":
+            if let record=invoice,market.eligible(record){
+                rating=record.review?.shop ?? 0;serviceRating=record.review?.service ?? 0
+                reviewPhoto=record.review?.photo;draft=["review":record.review?.text ?? ""];page=k
+            }
+        case "ratingBack":page="invoice";draft=[:]
+        case "stars":rating=index+1
+        case "serviceStars":serviceRating=index+1
+        case "saveReview":
+            if let r=invoice,market.rate(r.id,shop:rating,service:serviceRating,text:text("review"),photo:reviewPhoto){page="invoice";draft=[:]}
+            else{error="Rate the shop and the service on a completed order within the edit window."}
         case "generate":
             listing.name=text("name")
             guard !listing.name.isEmpty else{error="Enter a name first.";return}
@@ -197,6 +222,12 @@ private struct Screen: Codable {
         func person(){field("First name","first");field("Middle name (optional)","middle");field("Last name","last")}
         func calendar(_ p:Provider){
             b.append(Block("calendar",Days.text(month,monthOnly:true),String(Days.start(month,1)-month),"month",p.days.map{String($0)},Days.weekday(month)))
+        }
+        func saves(_ id:Int){
+            if id != market.current {
+                button(market.me.favorites?.contains(id)==true ? "♥  Remove favorite":"♡  Favorite","heart",id,link:true)
+                button(market.me.bookmarks?.contains(id)==true ? "Remove bookmark":"Bookmark","bookmark",id,link:true)
+            }
         }
         func price(_ n:Int)->String {core.money(n)}
         switch page {
@@ -255,9 +286,12 @@ private struct Screen: Codable {
                 card(price(market.purchases.reduce(0){$0+$1.total}),"Total spent · All time")
                 row("History & invoices","Where you spent · Download PDFs","historyBills")
                 row("Reports","Spending and taxes","reports")
-                for (i,pair) in market.visible.enumerated(){
+                b.append(Block("field","Search shops or services",shopQuery,"query"))
+                button("Search","shopSearch",link:true)
+                for pair in market.search(shopQuery){
+                    guard let i=market.visible.firstIndex(where:{$0.1.id==pair.1.id}) else{continue}
                     let (seller,item)=pair
-                    row(item.name,market.members[seller].profile.name+" · "+market.members[seller].profile.reputation+" · "+(item.available ? price(item.total):"Unavailable"),"details",i)
+                    row(item.name,market.members[seller].profile.name+" · "+market.reputation(seller)+" · "+(item.available ? price(item.total):"Unavailable"),"details",i)
                 }
             }else{
                 button("Add listing","add")
@@ -265,6 +299,7 @@ private struct Screen: Codable {
                     row(item.name,item.kind+" · "+item.status+" · "+price(item.total),"edit",i)
                     b.append(Block("manage",item.enabled ? "Disable":"Enable","","",[],i))
                 }
+                row("Shop reviews",market.reputation(market.current),"reviews",market.current)
                 row("Profile & calendar","Set working days","profile")
                 row("Sales & taxes","Reports","reports")
                 for (i,r) in core.orders.enumerated() where r.acceptsQuote {row("Quote · "+r.label,r.area,"reply",i)}
@@ -284,7 +319,9 @@ private struct Screen: Codable {
         case "details":
             let (seller,item)=market.visible[selected],provider=market.members[seller].profile
             hero(item.name,provider.name+" · "+provider.area)
-            note(provider.reputation)
+            saves(seller)
+            row("Shop reviews",market.reputation(seller),"reviews",seller)
+            note("Service · "+market.stars(seller,item:item.id).label)
             if let photo=item.photo{b.append(Block("photos","","","",[photo.file]))}
             card(item.summary,item.details)
             card(price(item.total),"Subtotal "+price(item.price)+" · Taxes "+item.percent+"%  "+price(item.tax))
@@ -299,8 +336,45 @@ private struct Screen: Codable {
                 hero(r.issued ? "Invoice "+r.title:"Purchase",Days.text(r.date))
                 card(r.item,r.provider+" · "+r.area+" · "+r.outcome)
                 card(price(r.total),r.cancelled==true ? "No charge":"Subtotal "+price(r.amount)+"\nTax "+price(r.tax))
+                if market.eligible(r){button(r.review==nil ? "Rate purchase":"Edit rating","rating")}
+                if market.members.indices.contains(r.seller){button("Shop reviews","reviews",r.seller,link:true)}
                 if r.issued {button("Download invoice · PDF","pdf")} else {note("No invoice issued.")}
             }
+        case "rating":
+            if let r=invoice {
+                hero("Verified rating",r.provider+" · "+r.item)
+                let labels=(1...5).map{"\($0) ★"}
+                choice("Shop","stars",labels,rating-1);choice("Service or item","serviceStars",labels,serviceRating-1)
+                field("Review (optional)","review")
+                if let p=reviewPhoto {b.append(Block("photos","","","removePhoto",[p.file]))}
+                else {b.append(Block("tools","","","listing"))}
+                note("Public review · Editable for \(RankingConfig.editDays) days")
+                button("Save rating","saveReview")
+            }
+        case "favorites":
+            hero("Favorites","Saved and bookmarked shops")
+            if market.saved.isEmpty {note("Save a shop from a listing.")}
+            for id in market.saved {
+                row(market.members[id].profile.name,market.reputation(id),"reviews",id)
+                saves(id);button("Ask again","again",id)
+            }
+        case "reviews":
+            let stats=market.stars(reviewedShop),provider=market.members[reviewedShop].profile
+            hero(provider.name,market.reputation(reviewedShop))
+            for i in (1...5).reversed(){note("\(i) ★   ·   \(stats.buckets[i-1])")}
+            saves(reviewedShop)
+            for (i,r) in market.records.enumerated() where r.seller==reviewedShop {
+                guard let review=r.review else{continue}
+                card("Shop \(review.shop) ★ · Service \(review.service) ★","Verified · "+Days.text(review.written)+"\n"+review.text)
+                if let p=review.photo{b.append(Block("photos","","","",[p.file]))}
+                if let reply=review.reply{card("Owner",reply)}
+                else if reviewedShop==market.current {field("Public reply","reply"+String(i));button("Reply once","ownerReply",i)}
+                if r.buyer != market.current {
+                    if review.flags[market.current] != nil {note("Reported · Local demo")}
+                    else {button("Report fake review","flagFake",i,link:true);button("Report abuse","flagAbuse",i,link:true)}
+                }
+            }
+            calendar(provider)
         case "reports":
             let r=market.report(period,sales:sales)
             hero("Reports",r.label)
