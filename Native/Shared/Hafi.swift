@@ -6,6 +6,7 @@ struct Quote: Codable, Equatable {
     var minutes: Int
     var thread:String?, messages:[ChatMessage]?
     var listingID:String?
+    var duration:ServiceRate?,periods:Int?
     var manual:Bool?
     var seller:Int?, km:Double?, availability:String?, tax:Int?, reason:String?, chat:[String]?
     var info:String {

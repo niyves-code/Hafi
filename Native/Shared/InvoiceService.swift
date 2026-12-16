@@ -249,7 +249,7 @@ enum InvoiceService {
                 if b.kind != .credit {date=OrderService.day(completed)}
             }
             guard range.contains(date) else{return nil}
-            return Record(id:b.id,buyer:b.buyer,seller:b.seller,provider:b.vendor.shop,area:b.vendor.address,item:b.lines[0].name,date:date,amount:(b.subtotal-b.discount)*b.sign,tax:b.tax*b.sign,issued:true,sample:b.sample,category:b.category,withheld:b.withholding*b.sign)
+            return Record(id:b.id,buyer:b.buyer,seller:b.seller,provider:b.vendor.shop,area:b.vendor.address,item:b.lines[0].name+(m.trades.first{$0.bill==(b.original ?? b.id)}?.periodLabel.map{" · "+$0} ?? ""),date:date,amount:(b.subtotal-b.discount)*b.sign,tax:b.tax*b.sign,issued:true,sample:b.sample,category:b.category,billingLines:b.lines,withheld:b.withholding*b.sign)
         }
     }
     static func problem(_ m:inout Market,_ id:String)->String? {

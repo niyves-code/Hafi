@@ -44,6 +44,7 @@ enum Days {
 struct Listing: Codable, Equatable, Identifiable {
     var id = UUID().uuidString
     var name = "", summary = "", details = ""
+    var rates:[ServiceRate]?
     var stock:Int?
     var remaining:Int {stock ?? OrderConfig.initialStock}
     var unit:String?,discount:Int?
@@ -53,7 +54,7 @@ struct Listing: Codable, Equatable, Identifiable {
     var photo:Attachment?
     var generated:Bool?
     var kind: String {service ? "Service" : "Goods"}
-    var status:String { !enabled ? "Disabled" : available ? "Available" : "Unavailable" }
+    var status:String { !enabled ? "Disabled" : bookable ? "Available" : "Unavailable" }
     var percent:String {rate%100 == 0 ? String(rate/100) : String(Double(rate)/100)}
     var net:Int {price-(discount ?? 0)}
     var tax:Int {TaxConfig.tax(net,rate)}
@@ -68,7 +69,7 @@ struct Listing: Codable, Equatable, Identifiable {
     }
     var valid:Bool {
         [name,summary,details].allSatisfy{!$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}
-        && (0...999999999).contains(price) && (0...price).contains(discount ?? 0) && (0...10000).contains(rate)
+        && validRates && (0...999999999).contains(price) && (0...price).contains(discount ?? 0) && (0...10000).contains(rate)
     }
 }
 

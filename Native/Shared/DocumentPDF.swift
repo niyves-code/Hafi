@@ -87,7 +87,11 @@ extension Bill {
         if state == .issued {return fr ? "Impayé":"Unpaid"}
         return state.label(fr)
     }
-    func unitName(_ unit:String,_ fr:Bool)->String {fr && unit=="item" ? "article":unit}
+    func unitName(_ unit:String,_ fr:Bool)->String {
+        guard fr else{return unit}
+        if unit.hasSuffix(" days"){return unit.replacingOccurrences(of:" days",with:" jours")}
+        return ["item":"article","hour":"heure","day":"jour","week":"semaine","month":"mois","year":"an"][unit] ?? unit
+    }
     func summary(_ fr:Bool)->[(String,String)] {
         var rows=[(fr ? "Sous-total":"Subtotal",money(sign*subtotal)),(fr ? "Remise totale":"Total discount",money(-sign*discount))]
         for (rate,value) in taxGroups {

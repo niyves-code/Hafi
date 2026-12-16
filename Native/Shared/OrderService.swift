@@ -20,6 +20,7 @@ struct Trade:Codable,Equatable,Identifiable {
     var id=UUID().uuidString
     var buyer:Int,seller:Int,service:Bool
     var products:[BillLine],listingIDs:[String]
+    var duration:ServiceRate?,periods:Int?
     var ask:String?,category:String?,slot:Int?,rider:Int?
     var delivery=Delivery.pickup,address="",pickup="",fee=0
     var payment=Payment(),stage=OrderStage.placed
@@ -74,10 +75,8 @@ enum OrderService {
     }
     static func slotText(_ slot:Int)->String {stamp(Double(slot*3600-7200))}
     static func slots(_ m:Market,_ seller:Int,now:Double=now)->[Int] {
-        let taken=Set(m.trades.filter{$0.seller==seller && $0.placed != nil && !$0.closed}.compactMap{$0.slot})
-        let today=day(now)
-        return (today..<(today+OrderConfig.bookingDays)).filter{m.members[seller].profile.open($0)}
-            .flatMap{d in OrderConfig.hours.map{d*24+$0}}.filter{Double($0*3600-7200)>now && !taken.contains($0)}
+        let o=Trade(buyer:m.current,seller:seller,service:true,products:[],listingIDs:[])
+        return BookingCalendar.slots(m,o,now:now)
     }
     static func riders(_ m:Market,_ seller:Int)->[Int] {
         m.members.indices.filter{i in
@@ -112,6 +111,11 @@ enum OrderService {
         }
         guard !products.isEmpty else{return nil}
         var o=Trade(buyer:m.current,seller:seller,service:service != nil,products:products,listingIDs:selection.map{$0.listing})
+        if let service,let listing=item(m,seller,service),listing.timed {
+            guard let rate=listing.cheapest() else{return nil}
+            o.duration=rate;o.periods=rate.minimum
+            o.reprice()
+        }
         o.category=AIService.category(o.title)
         o.delivery=o.service ? .visit:.pickup
         o.pickup=BillingParty(m.members[seller]).address
@@ -124,6 +128,17 @@ enum OrderService {
         var o=Trade(buyer:m.current,seller:seller,service:service,products:lines,listingIDs:[listing?.id ?? ""],ask:key,category:r.category)
         o.pickup=BillingParty(m.members[seller]).address
         o.delivery=service ? .visit:.pickup;o.address=r.area
+        if let listing,listing.timed {
+            let choice=listing.suggestedRate(r.label,count:r.amount)
+            guard let rate=q.duration ?? choice?.0,listing.activeRates.contains(rate) else{return false}
+            o.duration=rate;o.periods=q.periods ?? choice?.1 ?? rate.minimum
+            // A negotiated price remains the accepted inclusive total.
+            let base=q.total-TaxConfig.includedTax(q.total,rate.tax)
+            let each=(base+o.units-1)/o.units
+            var line=BillLine(name:listing.name,quantity:o.units,unit:rate.package,price:each,discount:each*o.units-base,rate:rate.tax)
+            line.fixedTax=q.total-base
+            o.products=[line]
+        }
         o.thread=q.thread ?? o.thread
         o.stage=service ? .booked:.placed
         m.desk.orders[request].quotes[quote].thread=o.thread
@@ -157,7 +172,7 @@ enum OrderService {
         for (i,id) in o.listingIDs.enumerated() where !id.isEmpty {
             guard let p=m.members[o.seller].profile.listings.first(where:{$0.id==id}),p.service==o.service else{return false}
             if o.placed==nil && (!p.available || !p.enabled){return false}
-            if o.placed==nil && o.ask==nil && BillLine(p,quantity:o.products[i].quantity) != o.products[i] {return false}
+            if o.duration==nil && o.placed==nil && o.ask==nil && BillLine(p,quantity:o.products[i].quantity) != o.products[i] {return false}
             if !o.service {
                 var reserved=0
                 for other in m.trades where other.seller==o.seller && !other.stockTaken && other.placed != nil && !other.closed && other.id != o.id {
@@ -173,13 +188,21 @@ enum OrderService {
         guard o.buyer==m.current,o.seller != m.current,o.placed==nil,!o.products.isEmpty,
               !m.trades.contains(where:{$0.id==o.id && ($0.placed != nil || $0.closed)}) else{return "This checkout is closed."}
         if let ask=o.ask {
-            guard let saved=m.trades.first(where:{$0.id==o.id && $0.ask==ask}),saved.products==o.products,saved.seller==o.seller,saved.listingIDs==o.listingIDs,saved.service==o.service else{return "Offer changed."}
+            guard let saved=m.trades.first(where:{$0.id==o.id && $0.ask==ask}),saved.products==o.products,saved.seller==o.seller,saved.listingIDs==o.listingIDs,saved.service==o.service,saved.duration==o.duration,saved.periods==o.periods else{return "Offer changed."}
         } else {
-            guard let clean=checkout(m,seller:o.seller,service:o.service ? o.listingIDs.first:nil),clean.products==o.products,clean.listingIDs==o.listingIDs else{return "Your cart changed. Review checkout again."}
+            guard var clean=checkout(m,seller:o.seller,service:o.service ? o.listingIDs.first:nil),clean.listingIDs==o.listingIDs else{return "Your cart changed. Review checkout again."}
+            if let rate=o.duration {
+                guard let id=o.listingIDs.first,let listing=item(m,o.seller,id),listing.activeRates.contains(rate),
+                      let start=o.slot,let line=rate.line(listing.name,start:start,count:o.units) else{return "Pricing changed. Choose an active duration."}
+                clean.products=[line]
+            }else if clean.duration != nil {return "Choose a duration."}
+            guard clean.products==o.products else{return "Price changed. Review checkout again."}
         }
         guard available(m,o) else{return "Stock or price changed. Check the listing."}
         if o.service {
-            guard o.delivery == .visit,let slot=o.slot,slots(m,o.seller,now:now).contains(slot) else{return "Select an available time."}
+            if let rate=o.duration,let id=o.listingIDs.first,item(m,o.seller,id)?.activeRates.contains(rate) != true {return "This duration is no longer available."}
+            guard o.delivery == .visit,let slot=o.slot,slot>=day(now)*24,slot<OrderConfig.lastDay*24,
+                  BookingCalendar.slots(m,o,offset:slot/24-day(now),now:now).contains(slot) else{return "Select a time available for the whole booking."}
         } else if o.delivery == .visit {return "Choose a delivery method."}
         o.pickup=BillingParty(m.members[o.seller]).address
         if o.delivery == .pickup {o.address=o.pickup}
@@ -223,7 +246,7 @@ enum OrderService {
         PaymentService.release(&o)
         event(&m,&o,.completed,t,automatic ? "Completed · Auto-release":"Completed")
         closeChat(&m,o,true)
-        let record=Record(id:o.id,buyer:o.buyer,seller:o.seller,provider:m.members[o.seller].profile.name,area:m.members[o.seller].profile.area,item:o.title,date:day(t),amount:o.total-o.tax,tax:o.tax,issued:true,sample:o.sample,category:o.category,askID:o.ask,billingLines:o.lines,listingID:o.listingIDs.first)
+        let record=Record(id:o.id,buyer:o.buyer,seller:o.seller,provider:m.members[o.seller].profile.name,area:m.members[o.seller].profile.area,item:o.title+(o.periodLabel.map{" · "+$0} ?? ""),date:day(t),amount:o.total-o.tax,tax:o.tax,issued:true,sample:o.sample,category:o.category,askID:o.ask,billingLines:o.lines,listingID:o.listingIDs.first)
         m.records.insert(record,at:0)
     }
     private static func reverse(_ m:inout Market,_ o:inout Trade,_ t:Double,_ title:String)->Bool {

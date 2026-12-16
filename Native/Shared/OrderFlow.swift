@@ -5,7 +5,7 @@ struct OrderFlow:Codable {
     var page="queue",role="buyer",tab=0,key="",issue="",failure=""
     var checkout:Trade?
     var fields=[String:String](),photos=[Attachment]()
-    var approved=true
+    var approved=true,slotOffset=0
     init(_ route:String="buyer"){
         if route=="cart" || route=="fees" {page=route}
         else {role=route}
@@ -21,7 +21,15 @@ struct OrderFlow:Codable {
     }
     mutating func begin(_ m:Market,_ o:Trade){
         key=o.id;fields=["destination":o.address];checkout=o;page="checkout"
-        if o.service {checkout?.slot=OrderService.slots(m,o.seller).first}
+        slotOffset=0
+        if o.service {reschedule(m)}
+    }
+    mutating func reschedule(_ m:Market){
+        guard var o=checkout else{return}
+        let slots=BookingCalendar.slots(m,o,offset:slotOffset)
+        if !slots.contains(o.slot ?? -1){o.slot=slots.first}
+        o.reprice()
+        checkout=o
     }
     mutating func show(_ m:Market,_ o:Trade){
         key=o.id
@@ -59,6 +67,24 @@ struct OrderFlow:Codable {
         case "checkout":
             if let o=OrderService.checkout(m,seller:i){begin(m,o)}
             else {failure="Remove unavailable items to continue."}
+        case "option","units","later","earlier":
+            guard var o=checkout,o.service else{return}
+            if a=="later" || a=="earlier" {
+                slotOffset=max(0,slotOffset+(a=="later" ? 1:-1)*OrderConfig.bookingDays)
+            }else{
+                guard o.ask==nil,let id=o.listingIDs.first,let item=OrderService.item(m,o.seller,id) else{return}
+                if a=="option" {
+                    guard item.activeRates.indices.contains(i) else{return}
+                    let r=item.activeRates[i]
+                    o.duration=r;o.periods=r.minimum
+                }else if let r=o.duration {
+                    let n=max(r.minimum,o.units+i)
+                    guard r.line(o.title,start:Days.today*24,count:n) != nil else{failure="Check the minimum booking and quantity.";return}
+                    o.periods=n
+                }
+                checkout=o
+            }
+            reschedule(m)
         case "delivery","rider","tender","slot":
             guard var o=checkout else{return}
             let couriers=OrderService.riders(m,o.seller)
@@ -71,8 +97,8 @@ struct OrderFlow:Codable {
             if a=="rider",couriers.indices.contains(i){o.rider=couriers[i]}
             if let rider=o.rider{o.fee=m.members[rider].profile.rideFee ?? 0}
             if a=="slot" {
-                let options=OrderService.slots(m,o.seller)
-                o.slot=options.indices.contains(i) ? options[i]:nil
+                let options=BookingCalendar.slots(m,o,offset:slotOffset)
+                o.slot=options.indices.contains(i) ? options[i]:nil;o.reprice()
             }
             if a=="tender" {o.payment.method=PaymentService.options(o.delivery)[i]}
             checkout=o
@@ -131,7 +157,10 @@ struct OrderFlow:Codable {
             b.append(Block(tabs ? "choice":"period",title,choices[selected],"o."+action,choices,selected))
         }
         func summary(_ o:Trade){
-            for item in o.products {card(item.name,"\(item.quantity) × "+money(item.price)+" · "+money(item.total)+(item.discount>0 ? "\nDiscount · "+money(item.discount):""))}
+            for item in o.products {
+                let unit=item.quantity>1 && RateUnit(rawValue:item.unit) != nil ? item.unit+"s":item.unit
+                card(item.name,"\(item.quantity) "+unit+" × "+money(item.price)+" · "+money(item.total)+(item.discount>0 ? "\nDiscount · "+money(item.discount):""))
+            }
             card("Total · "+money(o.total),"Before tax · "+money(o.itemsTotal-o.tax)+"\nVAT · "+money(o.tax)+"\nDelivery · "+money(o.fee))
         }
         func invoice(_ o:Trade){
@@ -170,10 +199,21 @@ struct OrderFlow:Codable {
             let p=m.members[o.seller].profile
             hero(o.service ? "Book a slot":"Checkout",p.name+" · "+p.area)
             if o.service {
-                let slots=OrderService.slots(m,o.seller)
-                if slots.isEmpty {note("No open appointments on this calendar.")}
+                if let r=o.duration {
+                    if o.ask==nil,let id=o.listingIDs.first,let item=OrderService.item(m,o.seller,id) {
+                        let rates=item.activeRates
+                        picker("Pricing","option",rates.map{$0.display()},rates.firstIndex(of:r) ?? 0)
+                        b.append(Block("quantity",(r.length>1 ? r.package+" ×":r.unit.rawValue.capitalized+"s"),String(o.units),"o.units"))
+                    }
+                    note(r.detail)
+                }
+                let slots=BookingCalendar.slots(m,o,offset:slotOffset)
+                if slots.isEmpty {note("No start times available for the full period in these dates.")}
                 else {picker("Appointment","slot",slots.map(OrderService.slotText),slots.firstIndex(of:o.slot ?? -1) ?? 0)}
-                note("Available appointments · Bujumbura time")
+                if let end=o.endSlot,let label=o.periodLabel {card("Ends · "+OrderService.slotText(end),label+" · Bujumbura time")}
+                else {note("Available appointments · Bujumbura time")}
+                if slotOffset>0 {button("Earlier dates","earlier")}
+                button("Later dates","later")
             }else{
                 let couriers=OrderService.riders(m,o.seller)
                 let rates=couriers.compactMap{m.members[$0].profile.rideFee}
@@ -188,7 +228,7 @@ struct OrderFlow:Codable {
             let options=PaymentService.options(o.delivery)
             picker("Payment method","tender",options.map{$0.rawValue},options.firstIndex(of:o.payment.method) ?? 0)
             summary(o)
-            button("Continue to payment","pay",0,true)
+            if !o.service || o.slot != nil {button("Continue to payment","pay",0,true)}
             if o.ask != nil {button("Cancel order","cancel")}
         case "pay":
             guard let o=checkout else{return []}
@@ -249,7 +289,10 @@ struct OrderFlow:Codable {
             if o.waiting,let t=o.placed {note("Accept by "+OrderService.stamp(t+OrderConfig.acceptance))}
             if o.handedOver,let t=o.delivered {note("Automatic completion · "+OrderService.stamp(t+OrderConfig.release))}
             if o.stage == .disputed {card("Under review by Hafi support",o.payment.label)}
-            if let slot=o.slot {card("Appointment",OrderService.slotText(slot))}
+            if let slot=o.slot {
+                card("Appointment",OrderService.slotText(slot))
+                if let label=o.periodLabel,let end=o.endSlot {card("Ends · "+OrderService.slotText(end),label+(o.duration?.note.isEmpty==false ? " · "+(o.duration?.note ?? ""):""))}
+            }
             if buyer && o.accepted==nil && !o.closed {button("Cancel order","cancel")}
             if seller && o.waiting {button(o.service ? "Confirm booking":"Accept order","accept",0,true);button("Decline order","decline")}
             if seller && o.accepted != nil && o.payment.method == .cash && o.payment.state == .pending && !o.problem {button("Cash received","cash",0,true)}

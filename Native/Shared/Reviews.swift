@@ -49,14 +49,15 @@ extension Market {
         let share=service.count>0 ? C.serviceShare:0
         let quality=shop.quality*(1-share)+service.quality*share
         let km=p.km ?? C.unknownDistanceKm
-        let days=listing.available ? p.daysUntilOpen(now):7
+        let days=listing.bookable ? p.daysUntilOpen(now):7
         let ready=days==7 ? 0:C.availability/Double(1+days)
         return quality+ready+C.distance/(1+km/C.distanceScaleKm)+(p.isNew(now) ? C.newBoost:0)
     }
-    func search(_ term:String,today:Int=Days.today)->[(Int,Listing)] {
+    func search(_ term:String,today:Int=Days.today,filter:RateFilter=RateFilter())->[(Int,Listing)] {
         let query=AIService.clean(term)
         let category=AIService.category(query)
         let values=visible.filter {seller,item in
+            guard filter.accepts(item) else{return false}
             let text=AIService.clean(item.name+" "+item.summary+" "+members[seller].profile.name)
             return query.isEmpty || text.contains(query) || (category != "Other" && AIService.category(item.name)==category && AIService.compatible(query,with:item.name,category:category))
         }
