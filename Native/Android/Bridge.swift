@@ -1,0 +1,352 @@
+import Foundation
+
+private struct Screen: Codable {
+    var market:Market
+    var page="signin",buyer=false, sales=false,period=4, month=Days.start(Days.today)
+    var draft=[String:String]()
+    var phone="",token="",error=""
+    var listing=Listing()
+    var selected=0
+    var origin="more"
+    var signed:Bool { !["signin","signup","otp","names"].contains(page) }
+    var core:Desk {get{market.desk} set{market.desk=newValue}}
+    var tab:Int {
+        if page=="chat"{return 1}
+        if page=="core" {return core.tab}
+        if ["profile","historyBills","reports","invoice"].contains(page) {return origin=="more" ? 3:2}
+        return ["more","alerts","settings"].contains(page) ? 3:2
+    }
+    var back:String {
+        switch page {
+        case "chat":return "conversationBack"
+        case "signin":return "exit"
+        case "signup":return "signin"
+        case "otp":return "signup"
+        case "names":return "otp"
+        case "details","editor":return "shop"
+        case "invoice":return "historyBills"
+        case "profile","reports","historyBills":return origin
+        case "alerts","settings":return "more"
+        case "core":return core.page=="ask" ? "exit":core.page=="offers" ? "history":core.page=="quote" ? "shop":"ask"
+        default:return "ask"
+        }
+    }
+    var invoice:Record? {market.purchases.indices.contains(selected) ? market.purchases[selected]:nil}
+    mutating func handleAsk(_ key:String,_ index:Int,_ inputs:[String:String])->Bool {
+        var d=core.draft
+        let wasReviewed=d.reviewed
+        if let text=inputs["askText"]{d.text=text}
+        if let answer=inputs["answer"]{d.answer=answer}
+        if let address=inputs["address"],address != d.address{d.address=address;d.edit("Location")}
+        if let qty=inputs["qty"],qty != d.quantity{d.quantity=qty;d.edit("Quantity")}
+        if let value=inputs["low"]{d.low=value}
+        if let value=inputs["high"]{d.high=value}
+        switch key {
+        case "dictated":d.text=[d.text,inputs["result"] ?? ""].filter{!$0.isEmpty}.joined(separator:" ")
+        case "located":d.address=inputs["result"] ?? "";d.edit("Location")
+        case "attached":if d.photos.count<5,let photo=attachment(inputs){d.photos.append(photo)}
+        case "removePhoto":if d.photos.indices.contains(index){d.photos.remove(at:index)}
+        case "voiceLanguage":d.language=index
+        case "category":d.category=AIService.categories[index];d.edit("Category")
+        case "urgency":d.urgency=index;d.edit("Urgency")
+        case "target":d.target=d.target==index ? nil:index
+        default:break
+        }
+        AIService.suggest(&d)
+        core.draft=d;core.warning=""
+        if key=="submit" {
+            if wasReviewed != d.fingerprint && d.problem==nil {core.warning="Review the suggestions and tap Send Ask again."}
+            else {market.submit(d)}
+        }
+        return ["review","dictated","located","attached","removePhoto","voiceLanguage","category","urgency","target","submit"].contains(key)
+    }
+    func attachment(_ inputs:[String:String])->Attachment? {
+        guard let file=inputs["result"],!file.contains("/") else{return nil}
+        let hint=AIService.imageHint(inputs["nameHint"] ?? "",red:Int(inputs["red"] ?? "") ?? 0,green:Int(inputs["green"] ?? "") ?? 0,blue:Int(inputs["blue"] ?? "") ?? 0)
+        return Attachment(file:file,hint:hint)
+    }
+    var askBlocks:[Block] {
+        let d=core.draft
+        var b=[Block("hero","What do you need?","Goods & services near you")]
+        if !core.warning.isEmpty{b.append(Block("error",core.warning))}
+        b.append(Block("field","Your Ask",d.text,"askText"))
+        b.append(Block("tools",AIService.languages[d.language],"","",AIService.languages,d.language))
+        if !d.photos.isEmpty {b.append(Block("photos","","","removePhoto",d.photos.map{$0.file}))}
+        if !d.question.isEmpty || !d.answer.isEmpty {b.append(Block("field",d.question.isEmpty ? "Extra detail":d.question,d.answer,"answer"))}
+        b.append(Block("link","✦  Suggest details","", "review"))
+        b.append(Block("period",d.label("Category"),d.category,"category",AIService.categories,AIService.categories.firstIndex(of:d.category) ?? 0))
+        b.append(Block("field",d.label("Location"),d.address,"address",[core.zones[core.area]]))
+        b.append(Block("link","Use current location","","locate"))
+        b.append(Block("choice",d.label("Urgency"),"","urgency",core.times,d.urgency))
+        b.append(Block("field",d.label("Quantity"),d.quantity,"qty"))
+        b.append(Block("field","Minimum budget · BIF",d.low,"low"))
+        b.append(Block("field","Maximum budget · BIF",d.high,"high"))
+        let matches=market.matches(d)
+        if !matches.isEmpty {
+            b.append(Block("note","AI suggested · Select one or ask all matched providers"))
+            for match in matches {
+                let q=match.quote
+                guard let seller=q.seller else{continue}
+                let provider=market.members[seller].profile
+                let detail=core.money(q.total)+" · "+provider.reputation+"\n"+(q.reason ?? "")
+                b.append(Block(match.days==7 ? "card":"row",(d.target==seller ? "✓ ":"")+q.shop,detail,"target",[],seller))
+            }
+        }
+        b.append(Block("button",d.target==nil ? "Send Ask":"Ask selected provider","","submit"))
+        b.append(Block("note","Local demo · Responses are simulated"))
+        return b
+    }
+    mutating func perform(_ key:String,_ index:Int,_ inputs:[String:String]){
+        let k = key=="back" ? back:key
+        error=""
+        if page=="core" && core.page=="ask" && handleAsk(k,index,inputs){return}
+        if page=="core",let input=inputs["core"] {
+            if core.page=="ask" {core.part=input}
+            if core.page=="quote"{core.price=input}
+        }
+        if page != "core" {for (k,v) in inputs where !["result","nameHint","red","green","blue","core","secret","otp"].contains(k){draft[k]=v}}
+        func text(_ name:String)->String {(draft[name] ?? "").trimmingCharacters(in:.whitespacesAndNewlines)}
+        let names=[text("first"),text("middle"),text("last")]
+        switch k {
+        case "signin","signup":page=k;draft=[:];token=""
+        case "auth":
+            phone=Market.identity(text("login"))
+            token=inputs["secret"] ?? ""
+            if page=="signin" {
+                if market.login(phone,token){page="core";draft=[:];token=""}
+                else {error="Check your email or phone and password."}
+            } else if Market.phoneOK(phone) && !token.isEmpty {
+                guard !market.members.contains(where:{$0.identity==phone}) else{error="Already registered. Sign in instead.";return}
+                page="otp"
+            } else {error="Use a phone number with 7–15 digits and a password."}
+        case "verify":if inputs["otp"]==Market.otp {page="names"}else{error="Use the six-digit demo code."}
+        case "register":
+            if market.register(phone,token,names){page="core";token="";draft=[:]}
+            else{error="Enter first and last names."}
+        case "otp":page="otp"
+        case "logout":self=Screen(market:market)
+        case "ask","history","shop","more":
+            page=["more","shop"].contains(k) ? k:"core";core.perform(k);draft=[:]
+        case "role":buyer=index==1;page="shop"
+        case "settings","alerts","historyBills","reports","profile":
+            if ["shop","more"].contains(page){origin=page;sales=page=="shop" && !buyer}
+            page=k
+            if k=="profile" {
+                month=Days.start(Days.today)
+                draft=["first":market.me.first,"middle":market.me.middle,"last":market.me.last,"name":market.shop.name]
+            }
+        case "saveProfile":
+            guard !names[0].isEmpty,!names[2].isEmpty,!text("name").isEmpty else {error="Enter first, last and shop names.";return}
+            market.me.first=names[0];market.me.middle=names[1];market.me.last=names[2];market.shop.name=text("name");page=origin
+        case "shopArea":market.shop.area=core.zones[index]
+        case "weekday":market.shop.toggle(index)
+        case "notifications":market.me.notifications.toggle()
+        case "month":month=Days.start(month,index)
+        case "edit","add":
+            listing=k=="add" ? Listing():market.shop.listings[index]
+            draft=["name":listing.name,"summary":listing.summary,"description":listing.details,"price":String(listing.price),"rate":listing.percent]
+            page="editor"
+        case "chat":page="chat";selected=index;draft=[:]
+        case "conversationBack":page="core";draft=[:]
+        case "sendChat":core.chat(selected,text("message"));draft=[:]
+        case "attached":listing.photo=attachment(inputs)
+        case "removePhoto":listing.photo=nil
+        case "generate":
+            listing.name=text("name")
+            guard !listing.name.isEmpty else{error="Enter a name first.";return}
+            let generated=AIService.describe(listing,area:market.shop.area)
+            draft["summary"]=generated.0;draft["description"]=generated.1;listing.generated=true
+        case "kind":listing.service=index==0
+        case "availability":listing.available.toggle()
+        case "publish":listing.enabled.toggle()
+        case "saveListing":
+            listing.name=text("name");listing.summary=text("summary");listing.details=text("description")
+            listing.price=Int(text("price")) ?? -1;listing.rate=Listing.parseRate(text("rate")) ?? -1
+            if listing.valid {market.save(listing);page="shop";draft=[:]}else{error="Complete the listing. Use a whole price and 0–100% tax."}
+        case "toggle":market.shop.listings[index].enabled.toggle()
+        case "remove":market.shop.listings.remove(at:index)
+        case "details":selected=index;page=k;month=Days.start(Days.today)
+        case "purchase":
+            let (seller,item)=market.visible[selected]
+            if seller != market.current && item.available && !market.members[seller].profile.days.isEmpty {
+                market.log(seller:seller,item:item,date:Days.today);origin="shop";page="historyBills"
+            }
+        case "invoice":selected=index;page=k
+        case "period":period=index
+        case "sales":sales=index==1
+        case "language","area":core.perform(k,value:index)
+        default:
+            if k=="collect",let r=core.selected,r.collected==nil {market.recordPickup(r)}
+            page="core"
+            if k=="reply" {buyer=false}
+            core.perform(k,value:index,provider:market.shop)
+        }
+    }
+    var blocks:[Block] {
+        if page=="core" && core.page=="ask"{return askBlocks}
+        if page=="core" && core.page != "quote" {return core.blocks}
+        var b=[Block]()
+        func hero(_ name:String,_ sub:String){b.append(Block("hero",name,sub))}
+        func row(_ name:String,_ sub:String,_ key:String,_ i:Int=0){b.append(Block("row",name,sub,key,[],i))}
+        func button(_ title:String,_ key:String,_ i:Int=0,link:Bool=false){b.append(Block(link ? "link":"button",title,"",key,[],i))}
+        func choice(_ title:String,_ key:String,_ labels:[String],_ i:Int){b.append(Block("choice",title,"",key,labels,i))}
+        func note(_ s:String){b.append(Block("note",s))}
+        func card(_ a:String,_ c:String){b.append(Block("card",a,c))}
+        func field(_ label:String,_ key:String){b.append(Block("field",label,draft[key] ?? "",key))}
+        func toggle(_ label:String,_ key:String,_ value:Bool){b.append(Block("switch",label,"",key,[],value ? 1:0))}
+        func person(){field("First name","first");field("Middle name (optional)","middle");field("Last name","last")}
+        func calendar(_ p:Provider){
+            b.append(Block("calendar",Days.text(month,monthOnly:true),String(Days.start(month,1)-month),"month",p.days.map{String($0)},Days.weekday(month)))
+        }
+        func price(_ n:Int)->String {core.money(n)}
+        switch page {
+        case "chat":
+            if let r=core.selected,r.quotes.indices.contains(selected) {
+                let q=r.quotes[selected]
+                hero(q.shop,"Demo chat · On this device")
+                card(price(q.total),q.info)
+                for message in q.chat ?? [] {card("You",message)}
+                field("Message","message");button("Send","sendChat")
+            }
+        case "core": b=core.blocks;calendar(market.shop)
+        case "signin","signup":
+            hero(page=="signin" ? "Welcome back":"Create your account","One account to buy and sell")
+            choice("","authMode",["Sign In","Sign Up"],page=="signin" ? 0:1)
+            field(page=="signin" ? "Email or phone":"Phone number","login");field("Password","secret")
+            button(page=="signin" ? "Sign In":"Sign Up","auth")
+            button("Sign in with Google","social",link:true);button("Sign in with Apple","social",link:true)
+            note("Local demo · Use test credentials only")
+        case "otp":
+            hero("Verify your phone",phone);card("Demo code   "+Market.otp,"No SMS is sent.")
+            field("Six-digit code","otp");button("Verify code","verify")
+        case "names":hero("Your name","Your buyer and provider profile");person();button("Continue","register")
+        case "more":
+            hero(core.tabs[3],market.me.fullName)
+            row("Profile",market.shop.name+" · Working calendar","profile")
+            row("Notifications",market.me.notifications ? "Activity enabled":"Off","alerts")
+            row("Settings","Language and pickup area","settings")
+            row("History & invoices","View purchases and download PDFs","historyBills")
+            row("Reports","Spending, sales and taxes","reports")
+            button("Sign Out","logout",link:true)
+        case "alerts":
+            hero("Notifications","On this device")
+            toggle("In-app notifications","notifications",market.me.notifications)
+            if market.me.notifications {
+                if market.purchases.isEmpty && core.orders.isEmpty {note("No activity yet.")}
+                for r in core.orders {card(r.label,"\(r.quotes.count) quotes")}
+                for r in market.purchases {card(r.issued ? "Invoice ready":"Purchase",r.item)}
+            }
+        case "settings":
+            hero("Settings","Saved on this device")
+            row("Request language",core.english ? "English":"Français","language")
+            choice("Pickup area","area",core.zones,core.area)
+            toggle("In-app notifications","notifications",market.me.notifications)
+        case "profile":
+            hero("Profile",market.me.identity)
+            field("Shop or provider name","name");choice("Shop area","shopArea",core.zones,core.zones.firstIndex(of:market.shop.area) ?? 0)
+            calendar(market.shop)
+            note("Tap a weekday to change your regular schedule.")
+            b.append(Block("week","","","weekday",market.shop.days.map{String($0)}))
+            person();button("Save profile","saveProfile")
+        case "shop":
+            hero("Shop",buyer ? "Discover services and goods":market.shop.name)
+            choice("","role",["Shop owner","Buyer"],buyer ? 1:0)
+            if buyer {
+                card(price(market.purchases.reduce(0){$0+$1.total}),"Total spent · All time")
+                row("History & invoices","Where you spent · Download PDFs","historyBills")
+                row("Reports","Spending and taxes","reports")
+                for (i,pair) in market.visible.enumerated(){
+                    let (seller,item)=pair
+                    row(item.name,market.members[seller].profile.name+" · "+market.members[seller].profile.reputation+" · "+(item.available ? price(item.total):"Unavailable"),"details",i)
+                }
+            }else{
+                button("Add listing","add")
+                for (i,item) in market.shop.listings.enumerated(){
+                    row(item.name,item.kind+" · "+item.status+" · "+price(item.total),"edit",i)
+                    b.append(Block("manage",item.enabled ? "Disable":"Enable","","",[],i))
+                }
+                row("Profile & calendar","Set working days","profile")
+                row("Sales & taxes","Reports","reports")
+                for (i,r) in core.orders.enumerated() where r.acceptsQuote {row("Quote · "+r.label,r.area,"reply",i)}
+                calendar(market.shop)
+            }
+        case "editor":
+            hero("Listing","Edit your service or product")
+            choice("Type","kind",["Service","Goods"],listing.service ? 0:1)
+            field("Name","name")
+            if let photo=listing.photo{b.append(Block("photos","","","removePhoto",[photo.file]))}
+            else {b.append(Block("tools","","","listing"))}
+            button("Generate with AI","generate",link:true)
+            if listing.generated==true {note("AI suggested · Edit both descriptions below")}
+            field("Short description","summary");field("Description","description");field("Price before tax · BIF","price");field("Taxes · %","rate")
+            toggle("Available","availability",listing.available);toggle("Listing enabled","publish",listing.enabled)
+            button("Save listing","saveListing")
+        case "details":
+            let (seller,item)=market.visible[selected],provider=market.members[seller].profile
+            hero(item.name,provider.name+" · "+provider.area)
+            note(provider.reputation)
+            if let photo=item.photo{b.append(Block("photos","","","",[photo.file]))}
+            card(item.summary,item.details)
+            card(price(item.total),"Subtotal "+price(item.price)+" · Taxes "+item.percent+"%  "+price(item.tax))
+            calendar(provider)
+            if seller==market.current {note("Your listing · Edit in Shop owner")} else if item.available && !provider.days.isEmpty {button("Simulate purchase","purchase")}else{note("Unavailable")}
+        case "historyBills":
+            hero("History & invoices","All purchases on this device")
+            if market.purchases.isEmpty {note("No purchases yet.")}
+            for (i,r) in market.purchases.enumerated(){row(r.item,r.outcome+"\n"+r.provider+" · "+r.area+"\n"+Days.text(r.date)+" · "+price(r.total)+"\n"+(r.sample ? "Sample · ":"")+(r.issued ? "Invoice "+r.title:"No invoice issued"),"invoice",i)}
+        case "invoice":
+            if let r=invoice {
+                hero(r.issued ? "Invoice "+r.title:"Purchase",Days.text(r.date))
+                card(r.item,r.provider+" · "+r.area+" · "+r.outcome)
+                card(price(r.total),r.cancelled==true ? "No charge":"Subtotal "+price(r.amount)+"\nTax "+price(r.tax))
+                if r.issued {button("Download invoice · PDF","pdf")} else {note("No invoice issued.")}
+            }
+        case "reports":
+            let r=market.report(period,sales:sales)
+            hero("Reports",r.label)
+            choice("","sales",["Spending","Sales"],sales ? 1:0)
+            b.append(Block("period","Period",Days.filters[period],"period",Days.filters,period))
+            card(price(r.total),"Before tax "+price(r.amount)+"\nTaxes "+price(r.tax)+"\n\(r.entries.count) "+(r.entries.count==1 ? "transaction":"transactions"))
+            if r.entries.contains(where:{$0.sample}){note("Includes demo transactions.")}
+            card("AI suggested",market.insight(period,sales:sales))
+            for (key,sum) in r.breakdown {card(key,price(sum))}
+            b.append(Block("disabled","Download · Coming Soon"))
+        default:break
+        }
+        if !error.isEmpty {b.insert(Block("error",error),at: min(b.count,1))}
+        return b
+    }
+}
+private struct Display: Encodable {
+    let state:Desk
+    let tabs:[String]
+    let tab:Int
+    let blocks:[Block]
+    let message:String
+    let signed:Bool
+    let back:String
+    let route:String
+    let invoice:[String]
+    let session:String
+    let storage:String
+}
+
+@_cdecl("hafi")
+public func hafi(_ state: UnsafePointer<CChar>, _ action: UnsafePointer<CChar>, _ number: Int32, _ field: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
+    let data=Data(String(cString:state).utf8), key=String(cString:action)
+    let dec=JSONDecoder(), enc=JSONEncoder()
+    var ui:Screen
+    if key=="start" {
+        ui=Screen(market:(try? dec.decode(Market.self,from:data)) ?? Market(old:try? dec.decode(Desk.self,from:data)))
+        ui.market.installSeeds()
+    } else {
+        guard let prior=try? dec.decode(Screen.self,from:data) else{return nil}
+        ui=prior
+        let input=(try? dec.decode([String:String].self,from:Data(String(cString:field).utf8))) ?? [:]
+        ui.perform(key,Int(number),input)
+    }
+    guard let session=try? enc.encode(ui),let store=try? enc.encode(ui.market) else{return nil}
+    let model=Display(state:ui.core,tabs:ui.core.tabs,tab:ui.tab,blocks:ui.blocks,message:ui.core.message,signed:ui.signed,back:ui.back,route:ui.page,invoice:ui.page=="invoice" ? ui.invoice?.invoiceLines ?? []:[],session:String(decoding:session,as:UTF8.self),storage:String(decoding:store,as:UTF8.self))
+    guard let bytes=try? enc.encode(model) else{return nil}
+    return strdup(String(decoding:bytes,as:UTF8.self))
+}

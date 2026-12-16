@@ -1,0 +1,80 @@
+import Foundation
+
+// The only fixture source. Replace this bootstrap when accounts come from the server.
+extension Market {
+    mutating func installSeeds(today:Int=Days.today) {
+        guard seedVersion == nil else{return}
+        let daily=Array(0...6), weekdays=Array(0...4), regular=Array(0...5)
+        func item(_ name:String,_ summary:String,_ price:Int,_ rate:Int=0,goods:Bool=false,disabled:Bool=false)->Listing {
+            Listing(name:name,summary:summary,details:summary+(goods ? ". Price per unit for collection at the shop.":". Confirm a time and address before booking. Materials billed separately."),price:price,rate:rate,service:!goods,enabled:!disabled)
+        }
+        func shop(_ name:String,_ area:String,_ days:[Int],_ stars:Double,_ km:Double,_ listings:[Listing])->Provider {
+            Provider(name:name,area:area,days:days,listings:listings,stars:stars,km:km)
+        }
+        let tap=item("Tap repair","Leak check and washer fitting",15000,1800)
+        let elbow=item("PVC elbow 25 mm","Right angle pipe fitting",3000,goods:true)
+        let mine=shop("Atelier Ndayizeye","Kinama",regular,4.8,0.6,[
+            tap,elbow,item("Socket installation","One wall outlet and safety check",19000,1000),
+            item("Motorbike transport","Short ride within Kinama",3000),
+            item("Phone data bundle","One day of mobile data",1500,disabled:true)])
+        let shops=[
+            shop("Aline Niyonkuru","Kinama",regular,4.7,0.8,[item("Tap repair","Kitchen or bathroom tap repair",14000,1800),item("PVC elbow 25 mm","Pipe fitting for a sink",2700,goods:true)]),
+            shop("Jean Ndayishimiye","Kamenge",weekdays,4.9,2.1,[item("Electrician · Socket repair","Repair one wall socket",22000,1000)]),
+            shop("Bella Irakoze","Asiatique",[0,2,3,4,5],4.6,3.2,[item("Phone screen replacement","Install and test a new screen",34000,1800)]),
+            shop("Chantal Ntahombaye","Kinama",daily,4.8,0.4,[item("Electrician · Outlet repair","Inspect and repair a faulty outlet",17500,1000)]),
+            shop("Eric Manirakiza","Ngagara",regular,4.3,2.7,[item("Taxi transport","Ride for up to three passengers",12000)]),
+            shop("Diane Nizigiyimana","Kinama",daily,4.9,0.7,[item("Moto transport","One local trip",3500)]),
+            shop("Garage Hakizimana","Kamenge",regular,4.5,1.9,[item("Mechanic · Engine check","Motorcycle diagnostics",18000,1800)]),
+            shop("Claude Nduwayo","Ngagara",daily,4.9,1.5,[item("Mechanic · Motorbike repair","Brake inspection and adjustment",14000,1000)]),
+            shop("Divine Uwimana","Kinama",daily,4.8,0.3,[item("Lumitel data bundle","Mobile data activation",2000),item("Airtime","Phone credit top-up",1000)]),
+            shop("Quincaillerie Mugisha","Kamenge",regular,4.6,1.4,[item("Cement 50 kg","One sealed bag of cement",48000,1800,goods:true),item("PVC elbow 25 mm","Water pipe fitting",3100,goods:true)]),
+            shop("Odette Niyonzima","Kinama",daily,4.9,0.5,[item("Rice 1 kg","Local white rice",4600,goods:true),item("Beans 1 kg","Red beans",3900,goods:true)]),
+            shop("Salon Keza","Mutanga",[1,2,3,4,5,6],4.7,4.2,[item("Hair braiding","Simple natural braids",25000)])]
+        let fresh=members.isEmpty
+        if fresh {
+            members.append(Member(identity:Self.email,verifier:Self.demoVerifier,first:"Hafi",middle:"",last:"Demo",profile:mine))
+        } else {
+            guard members.first?.identity==Self.email else{return}
+            if members[0].profile.name=="My workshop"{members[0].profile.name=mine.name}
+            members[0].profile.stars=mine.stars
+            members[0].profile.km=mine.km
+            for product in mine.listings.dropFirst(2) where !members[0].profile.listings.contains(where:{$0.name==product.name}){
+                members[0].profile.listings.append(product)
+            }
+            records.removeAll{$0.sample && $0.buyer==0}
+        }
+        var ids=[0]
+        for (i,p) in shops.enumerated(){
+            if !fresh && i<3 && members.indices.contains(i+1) && members[i+1].identity.isEmpty {
+                members[i+1].profile=p
+                ids.append(i+1)
+            } else {
+                ids.append(members.count)
+                members.append(Member(identity:"",verifier:"",first:p.name,middle:"",last:"",profile:p))
+            }
+        }
+        let previous=current
+        current=0
+        defer {current=previous;seedVersion=2}
+        let vendors=[6,2,7,9,5,1,11,3,4,10,12,8]
+        var past=[Request]()
+        for offset in (0..<12).reversed() {
+            let start=Days.start(today,-offset)
+            let date=offset==0 ? today : start+min(7,Days.parts(today).day-1)
+            let seller=ids[vendors[offset]], p=members[seller].profile, product=p.listings[0]
+            log(seller:seller,item:product,date:date,issued:offset != 4,sample:true)
+            records[0].rating=offset==2 ? 2 : offset%3==0 ? 4:5
+            let category=AIService.category(product.name)
+            records[0].category=category
+            let quote=Quote(shop:p.name,total:product.total,minutes:30,seller:seller,km:p.km,availability:"Booked",tax:product.tax)
+            past.insert(Request(part:product.name,amount:1,area:p.area,due:1,quotes:[quote],chosen:0,collected:true,category:category,date:date),at:0)
+        }
+        let taxi=members[ids[5]].profile, service=taxi.listings[0]
+        log(seller:ids[5],item:service,date:today,issued:false,sample:true)
+        records[0].cancelled=true
+        past.insert(Request(part:service.name,amount:1,area:taxi.area,due:1,quotes:[Quote(shop:taxi.name,total:service.total,minutes:15,seller:ids[5],km:taxi.km,availability:"Cancelled")],chosen:0,collected:false,category:"Transport",date:today),at:0)
+        past.insert(Request(part:"Two bags of cement",amount:2,area:"Kinama",due:2,quotes:[Quote(shop:shops[9].name,total:113280,minutes:30,seller:ids[10],km:shops[9].km,availability:"This week",tax:17280)],category:"Building materials",date:today),at:0)
+        past.insert(Request(part:"School uniform alteration",amount:1,area:"Kinama",due:2,category:"Other",date:today),at:0)
+        desk.orders += past
+    }
+}

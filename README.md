@@ -1,0 +1,48 @@
+# Hafi native previews
+
+Double-click **Open Hafi.command** on this Mac to launch the iPhone 17 Pro and Pixel 3a previews. Apple’s Devices window and the Android emulator can stay open at the same time. Neither build needs a browser, Flutter or a local server.
+
+## Try Ask
+
+Use the four tabs to Ask, manage Requests, switch Shop roles or open More. The iPhone and Pixel keep independent data on the device. New accounts have empty private histories. The supplied test login has sample history.
+
+1. Enter “Fix 2 sockets in Kinama today” or “Nahitaji fundi wa umeme Kinama leo”. iOS suggests details while you type. On Android, tap **Suggest details**. Review the category, location, quantity and urgency. The budget is optional and covers the whole Ask. An empty address uses your default neighbourhood.
+2. Try “phone” for one clarification, “Deux sacs de ciment à Kinama maintenant” for goods or “Nkeneye umuceri i Kinama ubu” for rice. Try “transport” and “mechanic” on the demo account to see a cancellation and a low rating. Select one provider to ask again or leave everyone matched.
+3. Tap **Send Ask**. Prices include sample tax and quantity. Matching offers simulate immediate responses. An unmatched request stays open. Open **Requests → My Asks** to chat locally, accept, mark completed, review, or close without buying. A completed purchase is included in spending. Sharing a French message is a separate manual action.
+4. In Shop owner, enter a listing name, optionally add a picture and select **Generate with AI**. Both descriptions are editable. In Reports, change the period to recalculate the summary.
+
+## Device support and mock AI
+
+- Dictation uses Apple Speech or the installed Android speech recognizer. Choose English, French, Swahili or Kirundi. Recognition and network use depend on the device, language packs and OS service. The OS may process audio remotely. Type instead when the device lacks support. Check the transcript before sending.
+- Camera and system photo pickers store compressed copies inside the app. The Android delegated camera intent returns a thumbnail. Remove a preview to exclude it. The Ask limit is five, and listings accept one. Location uses a one-time approximate coordinate pair, which can be replaced by a typed address.
+- Native/Shared/AIService.swift implements local mocks for text, basic picture colour cues, matching, copy and report summaries. It recognises selected phrases in the four languages. The photo heuristic can be wrong and does not identify objects reliably. The UI mainly uses English. Provider distances are sample values, with an extra match for the same named neighbourhood. Calendars use recurring working days and simulated availability. No live delivery estimates, messaging or reservations exist.
+- Matching receives public offers, the active buyer’s own purchases and Asks. Reporting uses that account’s spending or sales. Comparisons use the same elapsed days of the preceding calendar interval, capped at its end. No AI key is needed. A future model must run behind an authenticated backend with its secret in the server environment and server-enforced account isolation.
+- Native/Shared/SeedData.swift holds the fictional catalogue, demo account and twelve calendar months of history. The initializer and both device restore paths call installSeeds once per store. Remove that bootstrap when replacing local accounts with the backend. Existing simulator stores keep data until migrated. Shared listing IDs let the owner and buyer see the same edits.
+
+## User marketplace
+
+The animated placeholder mark plays at launch. Each cold start opens Sign In. Use the requested test email and password, or create a local phone account. The preview uses 123456 for the fake OTP. Middle name is optional. Return with the same phone and password. Google and Apple are visual previews only. Use fictitious data. Demo records and credential verifiers are stored on this device and are unsuitable for production.
+
+Everyone can switch between Shop owner and Buyer in Shop. Add or edit services and goods, enter pre-tax BIF prices and a percentage tax rate, and set availability. A disabled listing is hidden. An unavailable listing is visible but cannot be purchased. The Buyer tab shows your own enabled listings too. Use a different local account to simulate buying one of them. Each profile has a repeating weekly work schedule and a calendar. Simulated purchases record spending and sales without moving money.
+
+More includes Profile, Settings, in-app Notifications, Reports, History and Sign Out. New marketplace screens use English. Some navigation and request labels also support French. The test account includes fictional purchase history. New accounts start empty. A purchase with an invoice offers a PDF via the iOS Files picker or Android document picker. The sample invoice is not a fiscal document. The report download remains disabled.
+
+Weekly begins Monday. Monthly begins on the first. Three and six months include the current partial calendar month and the preceding two or five months. Yearly means January 1 through today. The reporting day follows Bujumbura time. Taxes round once to the nearest whole BIF per transaction. Rates are user-entered examples. Orders closed without buying do not count. Manual quotes do not include a separately recorded tax.
+
+## Source
+
+- Native/Shared/Hafi.swift defines requests, quotes, state, validation, language and the Android screen descriptions. The iOS views use SwiftUI directly with native tab, form, toolbar and navigation components. iOS 26 and later use Liquid Glass with a standard button fallback on older systems.
+- Native/iOS/Hafi.xcodeproj opens in Xcode. The SwiftUI interface runs on iOS 17 and later. Native/iphone.command builds and launches the simulator target. Override IPHONE_ID for another iPhone.
+- Native/Android uses a Swift shared library and JNI with Java Android Views. Native/android.command builds when sources change, installs and launches on the ARM64 emulator. Default target emulator-5554. Override HAFI_DEVICE to use an existing device serial. Minimum API 28. The script uses Android SDK 34, Android Studio’s Java 17 runtime and the existing Android debug keystore. The signed debug APK is in Native/.build/android/Hafi.apk.
+- Android rebuilds use the Swift 6.4.3 release compiler, Swift Android SDK and Android NDK r30 extracted in Native/.tools. Those SDKs are local build dependencies and are excluded from source control. Keep the project in place to preserve SDK links. No global toolchain selection changed.
+- Run the Swift checks from Native with swiftc Shared/*.swift Tests/main.swift -o .build/flow-tests && .build/flow-tests.
+
+These are local demo builds for the simulators. Prices are illustrative. No remote accounts, server, SMS, push, payment processing or production signing is included.
+
+Run Native/test-ios.zsh to exercise the four iOS tabs and the buyer and shop workflow in a temporary in-memory session.
+
+Shared/Marketplace.swift contains the shared marketplace, report intervals and invoice content. Account.swift and Commerce.swift present these in SwiftUI. Android/Bridge.swift provides the same operations for Android. For bridge tests, run swiftc Shared/*.swift Android/Bridge.swift Tests/AndroidFlow.swift -o .build/android-test && .build/android-test from Native.
+
+## Fresh checkout
+
+Run `cd Native && ./prepare.zsh` before direct Xcode or Swift builds. Launcher scripts also run this step. A clean checkout creates an ignored LocalDemo.swift with a non-login fixture. Register locally or launch the iOS preview with both -HafiUITest and -HafiSeedTest for isolated sample data. Test credentials on the original Mac are private. Set HAFI_STORE_PASSWORD locally for the Android debug keystore. The SDKs in .tools and simulator IDs are machine-specific. Set IPHONE_ID and HAFI_DEVICE as needed.

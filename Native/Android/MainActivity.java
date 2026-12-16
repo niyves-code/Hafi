@@ -1,0 +1,475 @@
+package bi.hafi.nativepreview;
+
+import android.app.Activity;
+import android.content.*;
+import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
+import android.os.Bundle;
+import android.text.InputType;
+import android.text.InputFilter;
+import android.view.*;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.*;
+import org.json.*;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+public final class MainActivity extends Activity {
+    static { System.loadLibrary("hafi"); }
+    private static native byte[] update(byte[] previous, byte[] action, int index, byte[] field);
+    static final int GREEN=0xff0a453b, INK=0xff12312b, PAPER=0xfff6f7f1, LIME=0xffdef785,
+        MINT=0xffdeefe3, MUTED=0xff516b60, WHITE=0xffffffff, BORDER=0xffd6e1da;
+    static final int MATCH=-1, WRAP=-2;
+    JSONObject view,state;
+    EditText field;
+    ScrollView scroll;
+    LinearLayout body;
+    String saved;
+    int dp(float v){return Math.round(v*getResources().getDisplayMetrics().density);}
+    LinearLayout row(boolean vertical) {
+        LinearLayout l=new LinearLayout(this);
+        l.setOrientation(vertical ? LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
+        l.setGravity(vertical ? Gravity.START:Gravity.CENTER_VERTICAL);
+        return l;
+    }
+    void pad(View v,int h,int y){v.setPadding(dp(h),dp(y),dp(h),dp(y));}
+    GradientDrawable bg(int color,int r,int border){
+        GradientDrawable s=new GradientDrawable(); s.setColor(color); s.setCornerRadius(dp(r));
+        if(border!=0) s.setStroke(dp(1),border);return s;
+    }
+    TextView txt(String s,float size,int color,boolean bold){
+        TextView v=new TextView(this);v.setText(s);v.setTextColor(color);v.setTextSize(size);
+        v.setTypeface(Typeface.create(bold?"sans-serif-medium":"sans-serif",Typeface.NORMAL));
+        v.setGravity(Gravity.CENTER_VERTICAL); v.setIncludeFontPadding(false); return v;
+    }
+    void weight(LinearLayout parent,View child,int left){
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,WRAP,1);p.leftMargin=dp(left);parent.addView(child,p);
+    }
+    void add(LinearLayout parent, View child, int top){
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(MATCH,WRAP);p.topMargin=dp(top);parent.addView(child,p);
+    }
+    void bind(View v,String a,int n) {
+        v.setForeground(new RippleDrawable(ColorStateList.valueOf(0x30128b70),null,bg(WHITE,22,0)));
+        v.setFocusable(true);
+        v.setOnClickListener(x->act(a,n));
+    }
+    TextView pill(String text,int fg,int fill,int border,int height,int size){
+        TextView v=txt(text,size,fg,true);v.setGravity(Gravity.CENTER);v.setBackground(bg(fill,height>45?32:13,border));
+        v.setMinHeight(dp(height));pad(v,4,3);return v;
+    }
+    @Override public void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().setStatusBarColor(PAPER); getWindow().setNavigationBarColor(WHITE);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        saved=getPreferences(0).getString("market1",getPreferences(0).getString("desk",""));
+        splash();
+    }
+    final java.util.Map<String,EditText> fields=new java.util.LinkedHashMap<>();
+    String[] pendingInvoice;
+    void splash(){
+        LinearLayout wrap=row(true);wrap.setGravity(Gravity.CENTER);
+        wrap.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff095949,0xff062929}));
+        FrameLayout tile=new FrameLayout(this);
+        wrap.addView(tile,dp(220),dp(220));
+        for(int i=0;i<3;i++){
+            View ring=new View(this);ring.setBackground(bg(0,50,MINT));
+            tile.addView(ring,new FrameLayout.LayoutParams(dp(85),dp(85),Gravity.CENTER));
+            ring.animate().setStartDelay(i*160).scaleX(2.5f).scaleY(2.5f).alpha(0).setDuration(1050).start();
+        }
+        TextView arrow=pill("➤",GREEN,LIME,0,88,50);
+        arrow.setBackground(bg(LIME,50,0));arrow.setScaleX(.25f);arrow.setScaleY(.25f);arrow.setRotation(-220);
+        tile.addView(arrow,new FrameLayout.LayoutParams(dp(88),dp(88),Gravity.CENTER));
+        arrow.animate().scaleX(1).scaleY(1).rotation(-43).setDuration(760).setInterpolator(new android.view.animation.OvershootInterpolator()).start();
+        TextView title=txt("hafi",51,WHITE,true);title.setAlpha(0);title.setTranslationY(-dp(20));
+        wrap.addView(title);title.animate().alpha(1).translationY(-dp(46)).setStartDelay(300).setDuration(520).start();
+        setContentView(wrap);
+        wrap.postDelayed(()->{if(!isFinishing()&&!isDestroyed())act("start",0);},1700);
+    }
+    @Override public void onBackPressed(){
+        if(view==null||view.optString("back").equals("exit"))super.onBackPressed();
+        else act("back",0);
+    }
+    String derive(String login,String password) throws Exception {
+        if(password.isEmpty())return "";
+        String id=login.trim().toLowerCase(java.util.Locale.ROOT);
+        if(!id.contains("@"))id=id.replaceAll("[^0-9]","");
+        javax.crypto.spec.PBEKeySpec spec=new javax.crypto.spec.PBEKeySpec(password.toCharArray(),("hafi:"+id).getBytes(UTF_8),120000,256);
+        byte[] bytes=javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
+        spec.clearPassword();
+        return android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP);
+    }
+    static final int VOICE=51,CAMERA=52,LOCATION=53,IMAGE=54;
+    final java.util.Map<String,String> extra=new java.util.HashMap<>();
+    android.location.LocationListener fix;
+    int language;
+    void notice(String text){Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
+    void capture(int code){
+        String permission=code==VOICE?android.Manifest.permission.RECORD_AUDIO:code==CAMERA?android.Manifest.permission.CAMERA:android.Manifest.permission.ACCESS_COARSE_LOCATION;
+        if(code!=IMAGE && checkSelfPermission(permission)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+            requestPermissions(new String[]{permission},code);return;
+        }
+        try {
+            if(code==LOCATION){locate();return;}
+            Intent intent;
+            if(code==VOICE){
+                intent=new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE,new String[]{"en-US","fr-FR","sw-KE","rn-BI"}[language]);
+            } else if(code==CAMERA) intent=new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+            else intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,view.optString("route").equals("core"));
+            startActivityForResult(intent,code);
+        } catch(Exception e){notice(code==VOICE?"Speech unavailable. Type your Ask instead.":code==LOCATION?"Location unavailable. Enter an address.":"Camera or photo picker unavailable. Choose another source.");}
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
+        super.onRequestPermissionsResult(code,permissions,results);
+        if(results.length>0 && results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED){capture(code);return;}
+        notice(code==VOICE?"Microphone denied. Enable it in Settings or type your Ask.":code==CAMERA?"Camera denied. Choose a photo or enable Camera in Settings.":"Location denied. Type an address or enable Location in Settings.");
+    }
+    void stopLocation(){
+        if(fix!=null){
+            try{getSystemService(android.location.LocationManager.class).removeUpdates(fix);}catch(Exception ignored){}
+            fix=null;
+        }
+    }
+    @Override protected void onDestroy(){stopLocation();super.onDestroy();}
+    void locate(){
+        stopLocation();
+        android.location.LocationManager manager=getSystemService(android.location.LocationManager.class);
+        String provider=manager.isProviderEnabled("fused")?"fused":manager.isProviderEnabled("network")?"network":"gps";
+        if(!manager.isLocationEnabled()||!manager.isProviderEnabled(provider)){notice("Location unavailable. Type an address.");return;}
+        fix=new android.location.LocationListener(){
+            public void onLocationChanged(android.location.Location l){
+                if(fix!=this)return;
+                stopLocation();
+                extra.put("result",String.format(java.util.Locale.US,"%.4f, %.4f",l.getLatitude(),l.getLongitude()));apply("located",0);
+            }
+            public void onProviderEnabled(String p){}
+            public void onProviderDisabled(String p){}
+            public void onStatusChanged(String p,int s,Bundle b){}
+        };
+        notice("Finding your location…");
+        final android.location.LocationListener request=fix;
+        manager.requestSingleUpdate(provider,fix,getMainLooper());
+        scroll.postDelayed(()->{if(fix==request){stopLocation();notice("Location unavailable. Type an address.");}},12000);
+    }
+    int pictureCount(){
+        JSONArray blocks=view.optJSONArray("blocks");
+        for(int i=0;i<blocks.length();i++){
+            JSONObject b=blocks.optJSONObject(i);
+            if("photos".equals(b.optString("kind")))return b.optJSONArray("items").length();
+        }
+        return 0;
+    }
+    void attach(android.net.Uri uri, Bitmap image)throws Exception {
+        if(pictureCount()>=(view.optString("route").equals("editor")?1:5)){notice("Photo limit reached.");return;}
+        if(uri!=null) {
+            ImageDecoder.Source source=ImageDecoder.createSource(getContentResolver(),uri);
+            image=ImageDecoder.decodeBitmap(source,(decoder,info,src)->{
+                int w=info.getSize().getWidth(),h=info.getSize().getHeight();
+                float scale=Math.min(1f,1200f/Math.max(w,h));
+                decoder.setTargetSize(Math.max(1,(int)(w*scale)),Math.max(1,(int)(h*scale)));
+                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            });
+        }
+        if(image==null)throw new java.io.IOException();
+        String file=java.util.UUID.randomUUID().toString()+".jpg";
+        try(java.io.FileOutputStream out=openFileOutput(file,MODE_PRIVATE)){
+            if(!image.compress(Bitmap.CompressFormat.JPEG,80,out))throw new java.io.IOException();
+        }
+        Bitmap sample=Bitmap.createScaledBitmap(image,12,12,true);
+        int r=0,g=0,b=0;
+        for(int x=0;x<12;x++)for(int y=0;y<12;y++){
+            int pixel=sample.getPixel(x,y);
+            r+=Color.red(pixel);g+=Color.green(pixel);b+=Color.blue(pixel);
+        }
+        extra.put("red",""+r/144);extra.put("green",""+g/144);extra.put("blue",""+b/144);
+        extra.put("result",file);apply("attached",0);
+    }
+    void captureResult(int code,Intent data) {
+        if(view==null||!view.optBoolean("signed"))return;
+        try{
+            if(code==VOICE){
+                java.util.ArrayList<String> words=data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS);
+                if(words==null||words.isEmpty()){notice("No speech detected. Type your Ask or try again.");return;}
+                extra.put("result",words.get(0));apply("dictated",0);
+            } else if(code==CAMERA)attach(null,(Bitmap)data.getParcelableExtra("data"));
+            else if(code==IMAGE){
+                if(data.getClipData()==null)attach(data.getData(),null);
+                else for(int i=0;i<data.getClipData().getItemCount();i++){
+                    if(pictureCount()>=5){notice("Up to five photos per Ask.");break;}
+                    attach(data.getClipData().getItemAt(i).getUri(),null);
+                }
+            }
+        }catch(Exception e){notice("Couldn’t read that input. Please try again.");}
+    }
+    void exportInvoice() {
+        JSONArray arr=view.optJSONArray("invoice");if(arr==null||arr.length()==0)return;
+        pendingInvoice=new String[arr.length()];for(int i=0;i<arr.length();i++)pendingInvoice[i]=arr.optString(i);
+        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf").putExtra(Intent.EXTRA_TITLE,pendingInvoice[1]+".pdf"),42);
+    }
+    @Override protected void onActivityResult(int code,int result,Intent info){
+        super.onActivityResult(code,result,info);
+        if(code>=VOICE){
+            if(result==RESULT_OK && info!=null)captureResult(code,info);
+            else if(code==VOICE)notice("No transcript returned. Try another language or type your Ask.");
+            return;
+        }
+        if(code!=42||result!=RESULT_OK||info==null||pendingInvoice==null)return;
+        android.graphics.pdf.PdfDocument pdf=new android.graphics.pdf.PdfDocument();
+        try(java.io.OutputStream out=getContentResolver().openOutputStream(info.getData())){
+            android.graphics.pdf.PdfDocument.Page pg=pdf.startPage(new android.graphics.pdf.PdfDocument.PageInfo.Builder(595,842,1).create());
+            Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);p.setColor(GREEN);
+            for(int i=0;i<pendingInvoice.length;i++){
+                String line=pendingInvoice[i];p.setTextSize(i==0||i==8?22:16);
+                int end=p.breakText(line,true,500,null);
+                pg.getCanvas().drawText(line.substring(0,end),44,65+i*70,p);
+                if(end<line.length())pg.getCanvas().drawText(line.substring(end),44,90+i*70,p);
+            }
+            pdf.finishPage(pg);pdf.writeTo(out);
+            Toast.makeText(this,"Invoice saved",Toast.LENGTH_SHORT).show();
+        } catch(Exception e){Toast.makeText(this,"Could not save PDF",Toast.LENGTH_SHORT).show();}
+        finally{pdf.close();pendingInvoice=null;}
+    }
+    void act(String key,int i) {
+        if(key.equals("voice")){language=i;capture(VOICE);return;}
+        if(key.equals("camera")){capture(CAMERA);return;}
+        if(key.equals("image")){capture(IMAGE);return;}
+        if(key.equals("locate")){capture(LOCATION);return;}
+        if(key.equals("copy")){
+            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Hafi",view.optString("message")));
+            return;
+        }
+        if(key.equals("pdf")){exportInvoice();return;}
+        if(key.equals("social")){Toast.makeText(this,"Social sign-in is coming soon",Toast.LENGTH_SHORT).show();return;}
+        if(key.equals("purchase")||key.equals("remove")){
+            boolean buy=key.equals("purchase");
+            new android.app.AlertDialog.Builder(this).setTitle(buy?"Record demo purchase?":"Remove this listing?")
+                .setMessage(buy?"No money will move.":"This item will be removed from your shop.")
+                .setNegativeButton("Cancel",null).setPositiveButton(buy?"Record purchase":"Remove",(d,n)->apply(key,i)).show();return;
+        }
+        if(key.equals("authMode")){act(i==0?"signin":"signup",0);return;}
+        apply(key,i);
+    }
+    void apply(String key,int i) {
+        stopLocation();
+        int offset=scroll==null?0:scroll.getScrollY();
+        if(getCurrentFocus()!=null)getSystemService(InputMethodManager.class).hideSoftInputFromWindow(getCurrentFocus().getWindowToken(),0);
+        String old=view==null?"":view.optString("route")+state.optString("page");
+        try {
+            JSONObject packet=new JSONObject();
+            if(field!=null)packet.put("core",field.getText().toString());
+            for(String k:fields.keySet())if(!k.equals("secret"))packet.put(k,fields.get(k).getText().toString());
+            for(String k:extra.keySet())packet.put(k,extra.get(k));extra.clear();
+            if(key.equals("auth"))packet.put("secret",derive(packet.optString("login"),fields.get("secret").getText().toString()));
+            view=new JSONObject(new String(update(saved.getBytes(UTF_8),key.getBytes(UTF_8),i,packet.toString().getBytes(UTF_8)),UTF_8));
+            state=view.getJSONObject("state");saved=view.getString("session");
+            if(view.getBoolean("signed"))getPreferences(0).edit().putString("market1",view.getString("storage")).apply();
+            drawScreen();
+            if(old.equals(view.optString("route")+state.optString("page")) && !view.getJSONArray("blocks").toString().contains("\"kind\":\"error\""))
+                scroll.post(()->scroll.scrollTo(0,offset));
+        } catch(Exception e){throw new IllegalStateException(e);}
+    }
+    void calendar(JSONObject b)throws JSONException{
+        LinearLayout group=row(true);group.setBackground(bg(WHITE,20,0));pad(group,12,13);
+        LinearLayout head=row(false);weight(head,txt(b.getString("title"),18,GREEN,true),0);
+        for(int n:new int[]{-1,1}){
+            TextView arrow=pill(n<0?"‹":"›",GREEN,MINT,0,36,22);bind(arrow,"month",n);head.addView(arrow,dp(40),dp(38));
+        }
+        add(group,head,0);
+        int start=b.getInt("index"), length=Integer.parseInt(b.getString("detail"));
+        String days=b.getJSONArray("items").toString();
+        for(int week=-1;week*7<start+length;week++){
+            LinearLayout line=row(false);
+            for(int day=0;day<7;day++){
+                int num=week*7+day-start+1;boolean valid=num>0&&num<=length;
+                boolean active=valid&&days.contains(""+day);
+                String label=week==-1?new String[]{"M","T","W","T","F","S","S"}[day]:valid?String.valueOf(num):"";
+                TextView cell=pill(label,active?GREEN:MUTED,active?MINT:WHITE,0,32,13);
+                weight(line,cell,2);
+            }
+            add(group,line,4);
+        }
+        add(group,txt("Green dates are regular working days",12,GREEN,false),10);
+        add(body,group,15);
+    }
+    void drawScreen() throws JSONException {
+        boolean en=state.getBoolean("english"); field=null;fields.clear();
+        LinearLayout root=row(true);root.setBackgroundColor(PAPER);
+        LinearLayout head=row(false);pad(head,20,9);
+        TextView logo=pill("➤",GREEN,LIME,0,34,21);logo.setBackground(bg(LIME,24,0));logo.setRotation(-42);
+        head.addView(logo,dp(34),dp(34));
+        TextView brand=txt("hafi",29,INK,true);brand.setTypeface(Typeface.create("sans-serif-black",0));weight(head,brand,8);
+        TextView demo=txt(en?"DEMO":"DÉMO",11,MUTED,true);pad(demo,12,0);head.addView(demo);
+        if(!view.getString("back").equals("exit") && (!view.getBoolean("signed") || !java.util.Arrays.asList("shop","more","core").contains(view.optString("route")))){
+            TextView back=pill("‹ Back",GREEN,WHITE,0,38,15);bind(back,"back",0);head.addView(back);
+        } else if(view.getBoolean("signed")) {
+        TextView lang=pill(en?"FR":"EN",GREEN,WHITE,0,36,14);bind(lang,"language",0);head.addView(lang,dp(46),dp(36));
+        }
+        add(root,head,0);
+        scroll=new ScrollView(this);body=row(true);pad(body,18,6);
+        scroll.addView(body,MATCH,WRAP);root.addView(scroll,new LinearLayout.LayoutParams(MATCH,0,1));
+        JSONArray blocks=view.getJSONArray("blocks");
+        for(int j=0;j<blocks.length();j++) render(blocks.getJSONObject(j));
+        body.setPadding(dp(18),dp(5),dp(18),dp(18));
+        if(!view.getBoolean("signed")){setContentView(root);return;}
+        LinearLayout nav=row(false);nav.setBackgroundColor(WHITE);pad(nav,6,8);
+        String[] keys={"ask","history","shop","more"};
+        for(int j=0;j<keys.length;j++){
+            boolean active=view.getInt("tab")==j;
+            LinearLayout cell=row(true);cell.setGravity(Gravity.CENTER);
+            cell.setSelected(active);
+            cell.setContentDescription(view.getJSONArray("tabs").getString(j));
+            cell.addView(new Symbol(j,active),dp(60),dp(32));
+            TextView lab=txt(view.getJSONArray("tabs").getString(j),12,active?GREEN:MUTED,true);
+            lab.setGravity(Gravity.CENTER);add(cell,lab,4);
+            bind(cell,keys[j],0);weight(nav,cell,0);
+        }
+        add(root,nav,0);setContentView(root);
+    }
+    class Symbol extends View {
+        int type;
+        Symbol(int t,boolean active){super(MainActivity.this);type=t;if(active)setBackground(bg(LIME,20,0));}
+        @Override protected void onDraw(Canvas c){
+            Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);p.setColor(GREEN);p.setStrokeWidth(1.7f);p.setStyle(Paint.Style.STROKE);p.setStrokeCap(Paint.Cap.ROUND);
+            c.scale(getWidth()/60f,getHeight()/32f);
+            if(type==0){c.drawCircle(30,16,9,p);c.drawLine(26,16,34,16,p);c.drawLine(30,12,30,20,p);}
+            else if(type==1){c.drawRoundRect(20,8,40,24,3,3,p);for(int y=12;y<=20;y+=4){c.drawPoint(24,y,p);c.drawLine(28,y,36,y,p);}}
+            else if(type==3){p.setStyle(Paint.Style.FILL);for(int x=23;x<=37;x+=7)c.drawCircle(x,16,2,p);}
+            else {c.drawRect(22,15,38,24,p);c.drawRect(29,19,33,24,p);Path path=new Path();path.moveTo(20,15);path.lineTo(23,8);path.lineTo(37,8);path.lineTo(40,15);path.close();c.drawPath(path,p);}
+        }
+    }
+    void render(JSONObject b) throws JSONException {
+        String k=b.getString("kind"),title=b.getString("title"),detail=b.getString("detail"),a=b.getString("action");
+        int index=b.getInt("index");JSONArray opts=b.getJSONArray("items");
+        switch(k){
+            case "tools":{
+                LinearLayout line=row(false);
+                if(!a.equals("listing")){
+                    TextView mic=pill("Voice",WHITE,GREEN,0,44,14);bind(mic,"voice",index);weight(line,mic,0);
+                    String[] languages=new String[opts.length()];for(int i=0;i<opts.length();i++)languages[i]=opts.getString(i);
+                    TextView lang=pill(title+" ▾",GREEN,MINT,0,44,13);
+                    lang.setOnClickListener(v->new android.app.AlertDialog.Builder(this).setTitle("Voice language").setSingleChoiceItems(languages,index,(d,n)->{d.dismiss();act("voiceLanguage",n);}).show());
+                    weight(line,lang,4);
+                }
+                if(pictureCount()<5){
+                    TextView photos=pill(a.equals("listing")?"Photo":"Photos "+pictureCount()+"/5",GREEN,MINT,0,44,13);
+                    bind(photos,"image",0);weight(line,photos,4);
+                    TextView camera=pill("Camera",GREEN,MINT,0,44,13);bind(camera,"camera",0);weight(line,camera,4);
+                }
+                add(body,line,9);break;
+            }
+            case "photos":{
+                HorizontalScrollView strip=new HorizontalScrollView(this);LinearLayout line=row(false);
+                for(int i=0;i<opts.length();i++){
+                    LinearLayout tile=row(true);pad(tile,4,3);
+                    ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    BitmapFactory.Options settings=new BitmapFactory.Options();settings.inSampleSize=3;
+                    image.setImageBitmap(BitmapFactory.decodeFile(getFileStreamPath(opts.getString(i)).getPath(),settings));
+                    tile.addView(image,dp(86),dp(86));
+                    if(!a.isEmpty()){
+                        TextView remove=pill("Remove",GREEN,WHITE,0,40,13);bind(remove,a,i);add(tile,remove,3);
+                    }
+                    line.addView(tile);
+                }
+                strip.addView(line);add(body,strip,6);break;
+            }
+            case "field":{
+                add(body,txt(title,14,INK,true),13);
+                EditText box=new EditText(this);box.setTextSize(16);box.setTextColor(INK);box.setBackground(bg(WHITE,14,BORDER));
+                pad(box,14,12);box.setSingleLine(!a.equals("description")&&!a.equals("askText"));box.setText(detail);
+                if(a.equals("askText")){box.setHint("A ride, rice, an electrician…");box.setMinLines(2);}
+                if(a.equals("address"))box.setHint("Address or "+opts.optString(0));
+                if(a.equals("qty"))box.setHint("1");
+                if(a.equals("low")||a.equals("high")||a.equals("qty"))box.setInputType(InputType.TYPE_CLASS_NUMBER);
+                box.setContentDescription(title);
+                if(a.equals("secret"))box.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                if(a.equals("login")&&view.optString("route").equals("signup"))box.setInputType(InputType.TYPE_CLASS_PHONE);
+                if(a.equals("price")||a.equals("otp"))box.setInputType(InputType.TYPE_CLASS_NUMBER);
+                if(a.equals("rate"))box.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
+                box.setFilters(new InputFilter[]{new InputFilter.LengthFilter(a.equals("description")||a.equals("askText")?600:150)});
+                fields.put(a,box);add(body,box,6);break;
+            }
+            case "switch":{
+                Switch sw=new Switch(this);sw.setText(title);sw.setTextSize(16);sw.setTextColor(INK);sw.setChecked(index==1);
+                sw.setOnClickListener(v->act(a,0));pad(sw,12,12);sw.setBackground(bg(WHITE,15,0));add(body,sw,12);break;
+            }
+            case "week":{
+                LinearLayout line=row(false);
+                for(int i=0;i<7;i++){
+                    TextView cell=pill(new String[]{"M","T","W","T","F","S","S"}[i],GREEN,opts.toString().contains(""+i)?MINT:WHITE,BORDER,44,14);
+                    bind(cell,"weekday",i);weight(line,cell,3);
+                }
+                add(body,line,7);break;
+            }
+            case "manage":{
+                LinearLayout manage=row(false);
+                TextView toggle=pill(title,GREEN,MINT,0,42,15);bind(toggle,"toggle",index);weight(manage,toggle,0);
+                TextView remove=pill("Remove",0xffb22e24,WHITE,BORDER,42,15);bind(remove,"remove",index);weight(manage,remove,8);
+                add(body,manage,6);break;
+            }
+            case "period":{
+                String[] labels=new String[opts.length()];for(int j=0;j<opts.length();j++)labels[j]=opts.getString(j);
+                TextView control=pill(title+"    "+detail+"    ▾",GREEN,WHITE,BORDER,48,16);
+                control.setOnClickListener(v->new android.app.AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(labels,index,(d,n)->{d.dismiss();act(a,n);}).show());
+                add(body,control,12);break;
+            }
+            case "calendar":calendar(b);break;
+            case "disabled":{
+                TextView off=pill(title,MUTED,0xffe2e5df,0,50,16);off.setEnabled(false);add(body,off,15);break;
+            }
+
+            case "hero": {
+                LinearLayout box=row(true);box.setBackground(bg(GREEN,23,0));pad(box,19,18);
+                TextView city=txt("◎  BUJUMBURA",12,LIME,true);city.setLetterSpacing(0.13f);box.addView(city);
+                TextView label=txt(title,29,WHITE,true);label.setTypeface(Typeface.DEFAULT_BOLD);add(box,label,8);
+                add(box,txt(detail,14,MINT,false),6);add(body,box,0);break;
+            }
+            case "input": {
+                add(body,txt(title,17,INK,true),16);
+                field=new EditText(this);field.setSingleLine(true);field.setHint(detail);field.setTextSize(16);
+                field.setTextColor(INK);field.setHintTextColor(MUTED);field.setBackground(bg(WHITE,15,BORDER));pad(field,15,13);
+                boolean number=a.equals("price");field.setInputType(number?InputType.TYPE_CLASS_NUMBER:InputType.TYPE_CLASS_TEXT);
+                field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(number?9:90)});
+                field.setText(opts.getString(0));field.setSelection(field.length());add(body,field,8);break;
+            }
+            case "choice":case "samples":{
+                boolean sample=k.equals("samples");if(!sample&&!title.isEmpty())add(body,txt(title,17,INK,true),16);
+                LinearLayout r=row(false);
+                for(int j=0;j<opts.length();j++){
+                    String label=opts.getString(j);
+                    boolean sel=j==index||sample&&state.optString("part").equals(label);
+                    TextView v=pill(label,GREEN,sel?MINT:WHITE,sel?GREEN:BORDER,sample?38:44,sample?12:14);
+                    v.setMaxLines(1);v.setAutoSizeTextTypeUniformWithConfiguration(10,sample?13:14,1,2);
+                    bind(v,a,j);weight(r,v,j==0?0:6);
+                }
+                add(body,r,9);break;
+            }
+            case "quantity":{
+                LinearLayout r=row(false);pad(r,14,9);r.setBackground(bg(WHITE,16,0));
+                weight(r,txt(title,17,INK,true),0);
+                for(int j=-1;j<=1;j++){
+                    TextView v=pill(j<0?"−":j==0?detail:"+",INK,0,0,40,j==0?17:23);
+                    if(j!=0){v.setContentDescription(j<0?"−1":"+1");bind(v,a,j);v.setBackground(bg(j<0?PAPER:MINT,24,0));}
+                    r.addView(v,dp(40),dp(40));
+                }
+                add(body,r,14);break;
+            }
+            case "card":case "row":{
+                LinearLayout r=row(false),col=row(true);boolean tap=k.equals("row");
+                r.setBackground(bg(tap?WHITE:MINT,18,0));pad(r,18,17);
+                add(col,txt(title,20,INK,true),0);add(col,txt(detail,14,MUTED,false),6);
+                weight(r,col,0);if(tap){bind(r,a,index);r.addView(txt("›",27,GREEN,true));}add(body,r,14);break;
+            }
+            case "button":case "link":{
+                boolean primary=k.equals("button");
+                TextView v=pill(title+(primary?"   →":""),primary?WHITE:GREEN,primary?GREEN:MINT,0,primary?54:44,16);
+                bind(v,a,index);add(body,v,primary?17:12);break;
+            }
+            default:{
+                TextView v=txt(title,13,k.equals("error")?0xffa12d16:MUTED,false);
+                v.setGravity(Gravity.CENTER);add(body,v,13);
+            }
+        }
+    }
+}

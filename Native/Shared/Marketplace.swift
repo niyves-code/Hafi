@@ -1,0 +1,178 @@
+import Foundation
+
+// Store civil days as integer day numbers on the Bujumbura calendar (UTC+2).
+enum Days {
+    static let names = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]
+    static let months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
+    static let filters = ["Weekly","Monthly","3 Months","6 Months","Yearly"]
+    static var today: Int { Int((Date().timeIntervalSince1970 + 7200) / 86400) }
+    static var calendar: Calendar {
+        var c = Calendar(identifier:.gregorian)
+        c.timeZone = TimeZone(secondsFromGMT:0)!
+        return c
+    }
+    static func date(_ d:Int) -> Date { Date(timeIntervalSince1970:Double(d)*86400) }
+    static func day(_ y:Int,_ m:Int,_ d:Int) -> Int {
+        Int(calendar.date(from:DateComponents(year:y,month:m,day:d))!.timeIntervalSince1970/86400)
+    }
+    static func parts(_ d:Int) -> (year:Int,month:Int,day:Int) {
+        let c = calendar.dateComponents([.year,.month,.day],from:date(d))
+        return (c.year!,c.month!,c.day!)
+    }
+    static func start(_ d:Int,_ offset:Int=0) -> Int {
+        let c = parts(d)
+        return day(c.year,c.month+offset,1)
+    }
+    static func weekday(_ d:Int) -> Int { ((d+3)%7+7)%7 }
+    static func text(_ d:Int,monthOnly:Bool=false) -> String {
+        let c = parts(d)
+        return (monthOnly ? "" : "\(c.day) ") + months[c.month-1] + " \(c.year)"
+    }
+    static func period(_ index:Int,until d:Int) -> ClosedRange<Int> {
+        let first:Int
+        switch index {
+        case 0: first = d-weekday(d)
+        case 1: first = start(d)
+        case 2: first = start(d,-2)
+        case 3: first = start(d,-5)
+        default: first = day(parts(d).year,1,1)
+        }
+        return first...d
+    }
+}
+
+struct Listing: Codable, Equatable, Identifiable {
+    var id = UUID().uuidString
+    var name = "", summary = "", details = ""
+    var price = 0, rate = 0 // BIF and basis points
+    var service = true, available = true, enabled = true
+    var photo:Attachment?
+    var generated:Bool?
+    var kind: String {service ? "Service" : "Goods"}
+    var status:String { !enabled ? "Disabled" : available ? "Available" : "Unavailable" }
+    var percent:String {rate%100 == 0 ? String(rate/100) : String(Double(rate)/100)}
+    var tax:Int {(price*rate+5000)/10000}
+    var total:Int {price+tax}
+    static func parseRate(_ raw:String)->Int? {
+        let value=raw.replacingOccurrences(of:",",with:".")
+        let parts=value.split(separator:".",omittingEmptySubsequences:false)
+        guard (1...2).contains(parts.count),let a=Int(parts[0]),(0...100).contains(a) else{return nil}
+        let tail=parts.count==2 ? String(parts[1]) : ""
+        guard tail.count<=2,tail.allSatisfy({$0.isNumber}),let b=Int((tail+"00").prefix(2)),a*100+b<=10000 else{return nil}
+        return a*100+b
+    }
+    var valid:Bool {
+        [name,summary,details].allSatisfy{!$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}
+        && (0...999999999).contains(price) && (0...10000).contains(rate)
+    }
+}
+
+struct Provider: Codable, Equatable {
+    var name:String, area:String
+    var days:[Int] = [0,1,2,3,4]
+    var listings:[Listing] = []
+    var stars:Double?, km:Double?
+    var reputation:String {
+        guard let stars,let km else{return "New provider"}
+        return "★ \(stars)  ·  \(km) km"
+    }
+    func open(_ date:Int)->Bool {days.contains(Days.weekday(date))}
+    mutating func toggle(_ index:Int){
+        if let i=days.firstIndex(of:index){days.remove(at:i)}else{days.append(index);days.sort()}
+    }
+}
+
+struct Member: Codable, Equatable {
+    var identity:String, verifier:String, first:String, middle:String, last:String
+    var profile:Provider
+    var desk = Desk(english:true)
+    var notifications = true
+    var fullName:String {[first,middle,last].filter{!$0.isEmpty}.joined(separator:" ")}
+}
+
+struct Record: Codable, Equatable, Identifiable {
+    var id:String, buyer:Int, seller:Int, provider:String, area:String, item:String, date:Int, amount:Int, tax:Int
+    var issued:Bool, sample:Bool=false
+    var cancelled:Bool?, rating:Int?, category:String?
+    var outcome:String {cancelled==true ? "Cancelled · No charge":"Completed"+(rating.map{" · You rated \($0)/5"} ?? "")}
+    var total:Int {cancelled==true ? 0:amount+tax}
+    var title:String {"HF-"+id}
+    var invoiceLines:[String] {
+        let money=Desk().money
+        return ["HAFI    /    DEMO INVOICE",title,Days.text(date),provider,area+" · Bujumbura",item,"Subtotal    "+money(amount),"Tax    "+money(tax),"Total    "+money(total),"Local simulation · No payment was processed."]
+    }
+}
+
+struct Summary {
+    var range:ClosedRange<Int>
+    var entries:[Record]
+    var amount:Int {entries.reduce(0){$0+$1.amount}}
+    var tax:Int {entries.reduce(0){$0+$1.tax}}
+    var total:Int {amount+tax}
+    var label:String {Days.text(range.lowerBound)+" – "+Days.text(range.upperBound)}
+    var breakdown:[(String,Int)] {
+        Dictionary(grouping:entries,by:{$0.provider+" · "+$0.area}).map{ key,items in
+            (key,items.reduce(0){$0+$1.total})
+        }.sorted{$0.0<$1.0}
+    }
+}
+
+struct Market: Codable, Equatable {
+    var seedVersion:Int?
+    static let otp = "123456"
+    var members:[Member]
+    var records:[Record] = []
+    var current=0
+    var me:Member {get{members[current]} set{members[current]=newValue}}
+    var shop:Provider {get{me.profile} set{me.profile=newValue}}
+    var desk:Desk {get{me.desk} set{me.desk=newValue}}
+    var purchases:[Record] {records.filter{$0.buyer==current}}
+    var visible:[(Int,Listing)] {
+        members.indices.flatMap { i in
+            members[i].profile.listings.filter{$0.enabled}.map{(i,$0)}
+        }
+    }
+    init(old:Desk?=nil, today:Int=Days.today) {
+        members=[]
+        installSeeds(today:today)
+        if let old {members[0].desk=old}
+    }
+    static func identity(_ s:String)->String {
+        let v=s.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+        if v.contains("@"){return v}
+        guard v.allSatisfy({"0123456789 +()-".contains($0)}) else{return ""}
+        return v.filter{$0.isNumber}
+    }
+    static func phoneOK(_ s:String)->Bool { (7...15).contains(s.count) && s.allSatisfy{$0.isNumber} }
+    mutating func login(_ id:String,_ token:String)->Bool {
+        guard !id.isEmpty,!token.isEmpty,let i=members.firstIndex(where:{$0.identity==id && $0.verifier==token}) else{return false}
+        current=i; desk.page="ask";desk.warning=""
+        return true
+    }
+    mutating func register(_ phone:String,_ token:String,_ names:[String])->Bool {
+        let clean=names.map{$0.trimmingCharacters(in:.whitespacesAndNewlines)}
+        guard Self.phoneOK(phone),!token.isEmpty,!members.contains(where:{$0.identity==phone}),
+              clean.count==3,!clean[0].isEmpty,!clean[2].isEmpty else{return false}
+        current=members.count
+        members.append(Member(identity:phone,verifier:token,first:clean[0],middle:clean[1],last:clean[2],profile:Provider(name:clean[0]+"’s shop",area:"Kinama")))
+        return true
+    }
+    mutating func save(_ listing:Listing) {
+        guard listing.valid else{return}
+        if let i=shop.listings.firstIndex(where:{$0.id==listing.id}) {shop.listings[i]=listing}
+        else {shop.listings.insert(listing,at:0)}
+    }
+    mutating func log(seller:Int,item:Listing,date:Int,issued:Bool=true,sample:Bool=false){
+        let owner=members[seller].profile
+        records.insert(Record(id:UUID().uuidString.prefix(8).uppercased(),buyer:current,seller:seller,provider:owner.name,area:owner.area,item:item.name,date:date,amount:item.price,tax:item.tax,issued:issued,sample:sample),at:0)
+    }
+    mutating func recordPickup(_ r:Request){
+        guard let choice=r.chosen,r.quotes.indices.contains(choice) else{return}
+        let q=r.quotes[choice]
+        records.insert(Record(id:UUID().uuidString.prefix(8).uppercased(),buyer:current,seller:q.seller ?? -1,provider:q.shop,area:r.area,item:r.label,date:Days.today,amount:q.total-(q.tax ?? 0),tax:q.tax ?? 0,issued:q.seller != nil,category:r.category),at:0)
+    }
+    func report(_ period:Int,sales:Bool=false,today:Int=Days.today)->Summary {
+        let range=Days.period(period,until:today)
+        return Summary(range:range,entries:records.filter{range.contains($0.date) && $0.cancelled != true && (sales ? $0.seller : $0.buyer)==current})
+    }
+}

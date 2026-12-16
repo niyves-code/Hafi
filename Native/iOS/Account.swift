@@ -1,0 +1,149 @@
+import SwiftUI
+import CommonCrypto
+
+struct AccountRoot: View {
+    private static let testing = ProcessInfo.processInfo.arguments.contains("-HafiUITest")
+    @State private var market: Market = {
+        if AccountRoot.testing { return Market() }
+        let defaults=UserDefaults.standard
+        if let data=defaults.data(forKey:"market.v1"),var value=try? JSONDecoder().decode(Market.self,from:data){value.installSeeds();return value}
+        return Market(old:defaults.data(forKey:"desk").flatMap{try? JSONDecoder().decode(Desk.self,from:$0)})
+    }()
+    @State private var splash = true
+    @State private var signedIn = AccountRoot.testing && ProcessInfo.processInfo.arguments.contains("-HafiSeedTest")
+    var body: some View {
+        Group {
+            if splash {
+                Splash().task {
+                    try? await Task.sleep(for:.milliseconds(Self.testing ? 120 : 1750))
+                    withAnimation(.easeOut(duration:0.33)){splash=false}
+                }
+            } else if signedIn {
+                HafiView(market:$market,desk:$market.desk,logout:{signedIn=false})
+            } else {
+                AccountPage(market:$market,signedIn:$signedIn)
+            }
+        }.tint(.hafi)
+        .onChange(of:market) { _,value in
+            if !Self.testing,let data=try? JSONEncoder().encode(value){UserDefaults.standard.set(data,forKey:"market.v1")}
+        }
+    }
+}
+
+struct Splash:View {
+    @State private var reveal=false
+    @Environment(\.accessibilityReduceMotion) var reduced
+    var body: some View {
+        ZStack {
+            LinearGradient(colors:[Color(red:0.03,green:0.37,blue:0.31),Color(red:0,green:0.16,blue:0.16)],startPoint:.topLeading,endPoint:.bottomTrailing).ignoresSafeArea()
+            VStack(spacing:22) {
+                ZStack {
+                    ForEach(0..<3,id:\.self){i in
+                        Circle().stroke(Color.mint.opacity(0.55),lineWidth:1.6).frame(width:90,height:90)
+                            .scaleEffect(reveal ? 3.2:0.4).opacity(reveal ? 0:1)
+                            .animation(reduced ? nil:.easeOut(duration:1.25).delay(Double(i)*0.17),value:reveal)
+                    }
+                    Image(systemName:"location.north.fill").font(.system(size:48)).rotationEffect(.degrees(reveal ? 43 : -135))
+                        .foregroundStyle(Color(red:0,green:0.3,blue:0.25)).frame(width:96,height:96)
+                        .background(Color(red:0.86,green:0.98,blue:0.53),in:Circle())
+                        .scaleEffect(reveal ? 1 : 0.2).animation(reduced ? nil:.spring(duration:0.85,bounce:0.32),value:reveal)
+                }
+                Text("hafi").font(.system(size:52,weight:.heavy,design:.rounded)).foregroundStyle(.white)
+                    .opacity(reveal ? 1:0).offset(y:reveal ? 0:16).animation(reduced ? nil:.easeOut(duration:0.48).delay(0.34),value:reveal)
+            }
+        }.onAppear{reveal=true}
+    }
+}
+
+struct AccountPage:View {
+    @Binding var market:Market
+    @Binding var signedIn:Bool
+    @State private var signup=false
+    @State private var step=0
+    @State private var login=""
+    @State private var password=""
+    @State private var code=""
+    @State private var first=""
+    @State private var middle=""
+    @State private var last=""
+    @State private var error=""
+    @State private var social=false
+    @FocusState private var focused:Bool
+    private var identity:String { Market.identity(login) }
+    private func token()->String {
+        let salt=Array(("hafi:"+identity).utf8)
+        var result=[UInt8](repeating:0,count:32)
+        let status=CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2),password,password.utf8.count,salt,salt.count,CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),120000,&result,32)
+        return status==kCCSuccess ? Data(result).base64EncodedString():""
+    }
+    private func submit(){
+        focused=false;error=""
+        if !signup {
+            guard !password.isEmpty,market.login(identity,token()) else{error="Check your email or phone and password.";return}
+            signedIn=true
+        } else if step==0 {
+            guard Market.phoneOK(identity),!password.isEmpty else{error="Enter a phone number with 7–15 digits and a password.";return}
+            guard !market.members.contains(where:{$0.identity==identity}) else{error="This number is registered. Sign in instead.";return}
+            step=1
+        } else if step==1 {
+            guard code==Market.otp else{error="Use the six-digit demo code.";return}
+            step=2
+        } else {
+            guard market.register(identity,token(),[first,middle,last]) else {error="Enter your first and last names.";return}
+            signedIn=true
+        }
+    }
+    var body:some View {
+        ScrollView {
+            VStack(spacing:0) {
+                ZStack {
+                    Lakeshore()
+                    HStack(spacing:10) {
+                        Image(systemName:"location.north.fill").rotationEffect(.degrees(43)).foregroundStyle(Color(red:0.02,green:0.3,blue:0.26)).font(.title).frame(width:52,height:52).background(Color(red:0.86,green:0.98,blue:0.53),in:Circle())
+                        Text("hafi").font(.system(size:46,weight:.heavy,design:.rounded))
+                    }.offset(x:-38).accessibilityElement(children:.combine)
+                }.frame(height:232)
+                VStack(alignment:.leading,spacing:17) {
+                    if step==0 {
+                        Picker("Account",selection:$signup){Text("Sign In").tag(false);Text("Sign Up").tag(true)}
+                            .pickerStyle(.segmented).onChange(of:signup){_,_ in error="";login="";password="";code=""}
+                        Text(signup ? "Create your account" : "Welcome back").font(.title.bold())
+                    } else {
+                        Button {step-=1;error=""} label:{Label("Back",systemImage:"chevron.left")}
+                        Text(step==1 ? "Verify your phone":"Your name").font(.title.bold())
+                    }
+                    VStack(spacing:0) {
+                        if step==0 {
+                            HStack {Image(systemName:signup ? "phone":"at");TextField(signup ? "Phone number":"Email or phone",text:$login)
+                                .keyboardType(signup ? .phonePad:.emailAddress).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()}
+                            .frame(minHeight:54)
+                            Divider()
+                            HStack {Image(systemName:"lock");SecureField("Password",text:$password).textContentType(signup ? .newPassword:.password)}.frame(minHeight:54)
+                        } else if step==1 {
+                            TextField("Six-digit code",text:$code).keyboardType(.numberPad).textContentType(.oneTimeCode).font(.title2.monospacedDigit()).frame(minHeight:60)
+                        } else {
+                            TextField("First name",text:$first).textContentType(.givenName).frame(minHeight:52)
+                            Divider()
+                            TextField("Middle name (optional)",text:$middle).textContentType(.middleName).frame(minHeight:52)
+                            Divider()
+                            TextField("Last name",text:$last).textContentType(.familyName).frame(minHeight:52)
+                        }
+                    }.onSubmit(submit).padding(.horizontal,17)
+                        .background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:21))
+                    if step==1 { Text("Demo code for \(login)  ·  \(Market.otp)\nNo SMS is sent.").font(.subheadline).foregroundStyle(.secondary) }
+                    if !error.isEmpty {Text(error).foregroundStyle(.red).font(.footnote)}
+                    PrimaryAction(title:step==0 ? (signup ? "Sign Up":"Sign In") : step==1 ? "Verify code":"Continue",icon:step==1 ? "checkmark.shield":"arrow.right",perform:submit)
+                        .accessibilityIdentifier(step==0 ? (signup ? "createAccount":"loginAccount") : (step==1 ? "Verify code":"Continue"))
+                    if step==0 {
+                        HStack{Rectangle().frame(height:0.5);Text("or").fixedSize();Rectangle().frame(height:0.5)}.foregroundStyle(.tertiary)
+                        Button {social=true} label:{HStack {Text("G").font(.title3.bold()).foregroundStyle(.blue);Text("Sign in with Google")}.frame(maxWidth:.infinity,minHeight:50).background(Color(uiColor:.secondarySystemGroupedBackground),in:Capsule())}.buttonStyle(.plain)
+                        Button {social=true} label:{Label("Sign in with Apple",systemImage:"apple.logo").frame(maxWidth:.infinity,minHeight:50).foregroundStyle(Color(uiColor:.systemBackground)).background(Color.primary,in:Capsule())}.buttonStyle(.plain)
+                        Text("Local demo · Use test credentials only").font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity)
+                    }
+                }.padding(22)
+            }
+        }.ignoresSafeArea(edges:.top).background(Color(uiColor:.systemGroupedBackground))
+        .scrollDismissesKeyboard(.interactively)
+        .alert("Coming soon",isPresented:$social){Button("OK",role:.cancel){}}message:{Text("Social sign-in isn’t connected in this preview.")}
+    }
+}

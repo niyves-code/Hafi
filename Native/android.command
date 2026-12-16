@@ -1,0 +1,19 @@
+#!/bin/zsh
+set -eu
+cd "${0:A:h}"
+./prepare.zsh
+sdk=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+export PATH="$sdk/platform-tools:$PATH"
+serial=${HAFI_DEVICE:-emulator-5554}
+if ! adb -s "$serial" get-state >/dev/null 2>&1; then
+    nohup "$sdk/emulator/emulator" -avd Pixel_3a_API_34_extension_level_7_arm64-v8a -no-snapshot-save -no-audio >.build/pixel.log 2>&1 &
+fi
+apk=.build/android/Hafi.apk
+if [[ ! -f $apk || Shared/AIService.swift -nt $apk || Shared/SeedData.swift -nt $apk || Shared/Marketplace.swift -nt $apk || Shared/Hafi.swift -nt $apk || Android/Bridge.swift -nt $apk || Android/bridge.c -nt $apk || Android/MainActivity.java -nt $apk || Android/AndroidManifest.xml -nt $apk ]]; then
+    Android/swift-build.zsh
+    Android/package.zsh
+fi
+adb -s "$serial" wait-for-device
+until [[ $(adb -s "$serial" shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; do sleep 1; done
+adb -s "$serial" install -r "$apk"
+adb -s "$serial" shell am start -W -n bi.hafi.nativepreview/.MainActivity
