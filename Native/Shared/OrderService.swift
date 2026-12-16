@@ -123,12 +123,16 @@ enum OrderService {
         if let service {o.walletShop=item(m,seller,service)?.walletShop}
         else {o.walletShop=branchID}
         o.category=AIService.category(o.title)
+        configureDelivery(m,&o)
+        return o
+    }
+    private static func configureDelivery(_ m:Market,_ o:inout Trade){
+        let seller=o.seller
         let info=ShopService.get(m,seller,o.shopKey)
         o.delivery=o.service ? .visit:(info.delivery.contains(.pickup) ? .pickup:info.delivery.first ?? .pickup)
         if o.delivery == .seller {o.fee=info.fee}
         if o.delivery == .rider {o.rider=riders(m,seller).first;o.fee=o.rider.flatMap{m.members[$0].profile.rideFee} ?? 0}
         o.pickup=info.billing.address
-        return o
     }
     static func acceptOffer(_ m:inout Market,request:Int,quote:Int,lines:[BillLine],listing:Listing?)->Bool {
         let r=m.desk.orders[request],q=r.quotes[quote]
@@ -136,8 +140,8 @@ enum OrderService {
         let service=listing?.service ?? !["Building materials","Groceries","Food","Goods","Agriculture","Phone bundles"].contains(r.category ?? "")
         var o=Trade(buyer:m.current,seller:seller,service:service,products:lines,listingIDs:[listing?.id ?? ""],ask:key,category:r.category)
         o.walletShop=listing?.walletShop
-        o.pickup=BillingParty(m.members[seller]).address
-        o.delivery=service ? .visit:.pickup;o.address=r.area
+        guard ShopService.open(m,seller,o.shopKey) else{return false}
+        configureDelivery(m,&o);o.address=r.area
         if let listing,listing.timed {
             let choice=listing.suggestedRate(r.label,count:r.amount)
             guard let rate=q.duration ?? choice?.0,listing.activeRates.contains(rate) else{return false}

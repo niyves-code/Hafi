@@ -257,6 +257,7 @@ extension Market {
         let request=Request(part:name,amount:draft.count,area:address.isEmpty ? desk.zones[desk.area]:address,due:draft.urgency,quotes:instant.map{$0.quote},key:UUID().uuidString,posted:Date().timeIntervalSince1970,direct:draft.target,category:draft.category,date:Days.today,photos:draft.photos,budget:draft.budget)
         desk.orders.insert(request,at:0)
         desk.savedDraft=nil
+        if let language=desk.preferredLanguage{desk.draft.language=language}
         desk.perform("open",value:0)
     }
     func insight(_ period:Int,sales:Bool,today:Int=Days.today)->String {

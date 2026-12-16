@@ -80,7 +80,7 @@ enum ShopService {
               statuses.indices.contains(d.status),networks.indices.contains(d.network) else{return "Check shop name, hours, amounts and tax rate."}
         if !d["pin"].isEmpty {
             let xy=d["pin"].split(separator:",").compactMap{Double($0.trimmingCharacters(in:.whitespaces))}
-            if xy.count != 2 || !(-90...90).contains(xy[0]) || !(-180...180).contains(xy[1]) {return "Use latitude, longitude for the map pin."}
+            if d["pin"].split(separator:",",omittingEmptySubsequences:false).count != 2 || xy.count != 2 || !(-90...90).contains(xy[0]) || !(-180...180).contains(xy[1]) {return "Use latitude, longitude for the map pin."}
         }
         d.lastFour=old.lastFour;d.audit=old.audit
         let changed = !number.isEmpty || d.network != old.network || d.holder != old.holder

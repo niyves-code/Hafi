@@ -44,7 +44,7 @@ extension Market {
     }
     func score(_ seller:Int,_ listing:Listing,_ now:Int)->Double {
         typealias C=RankingConfig
-        let p=members[seller].profile
+        let p=ShopService.provider(self,seller,listing.walletShop ?? WalletService.primary)
         let shop=stars(seller), service=stars(seller,item:listing.id)
         let share=service.count>0 ? C.serviceShare:0
         let quality=shop.quality*(1-share)+service.quality*share
@@ -59,7 +59,7 @@ extension Market {
         let values=visible.filter {seller,item in
             guard filter.accepts(item) else{return false}
             let shop=ShopService.get(self,seller,item.walletShop ?? WalletService.primary)
-            let text=AIService.clean([item.name,item.summary,shop["name"],shop["short"],shop["category"],shop["sub"]].joined(separator:" "))
+            let text=AIService.clean([item.name,item.summary,shop["name"],shop["short"]].joined(separator:" "))
             return query.isEmpty || text.contains(query) || (category != "Other" && AIService.category(item.name)==category && AIService.compatible(query,with:item.name,category:category))
         }
         return values.map{pair in (pair,score(pair.0,pair.1,today))}.sorted{$0.1>$1.1}.map{$0.0}
@@ -101,11 +101,15 @@ extension Market {
         ids.formSymmetricDifference([id])
         if favorite {me.favorites=ids}else{me.bookmarks=ids}
     }
-    mutating func askAgain(_ seller:Int){
-        let products=members[seller].profile.listings.filter{$0.enabled && $0.available}
+    mutating func askAgain(_ seller:Int,shopKey:String?=nil){
+        let products=members[seller].profile.listings.filter{
+            let key=$0.walletShop ?? WalletService.primary
+            return $0.enabled && $0.available && (shopKey==nil || key==shopKey) && ShopService.open(self,seller,key)
+        }
         let previous=purchases.first{$0.seller==seller && $0.cancelled != true}
         let item=products.first{$0.id==previous?.listingID} ?? products.first
         var draft=AskDraft(text:item?.name ?? previous?.item ?? "")
+        draft.language=me.account.language
         AIService.suggest(&draft)
         draft.target=seller
         desk.draft=draft

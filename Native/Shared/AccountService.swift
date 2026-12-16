@@ -34,8 +34,8 @@ enum AccountService {
         }
     }
     static func login(_ m:inout Market,_ id:String,_ proof:String)->Bool {
-        purge(&m)
-        guard !proof.isEmpty,let i=lookup(m,id),m.members[i].verifier==proof else{return false}
+        guard !proof.isEmpty,let i=lookup(m,id),m.members[i].verifier==proof,
+              (m.members[i].account.deleteOn ?? Int.max)>Days.today else{return false}
         m.current=i;m.desk.page="ask";m.desk.warning=""
         return true
     }
@@ -106,12 +106,16 @@ enum AccountService {
         return true
     }
     // Keep stable indices for financial references. A tombstone has no credentials.
-    static func purge(_ m:inout Market,today:Int=Days.today) {
-        for id in m.members.indices where (m.members[id].details?.deleteOn ?? Int.max)<=today {
+    @discardableResult static func purge(_ m:inout Market,today:Int=Days.today)->[String] {
+        let expired=m.members.indices.filter{(m.members[$0].details?.deleteOn ?? Int.max)<=today}
+        guard !expired.isEmpty else{return []}
+        let media=MediaService.files(m)
+        for id in expired {
             let deleted=Member(identity:"",verifier:"",first:"Deleted",middle:"",last:"account",profile:Provider(name:"Closed shop",area:"",days:[]),erased:true)
             let party=BillingParty(deleted)
             m.members[id]=deleted
             for i in m.members.indices {
+                m.members[i].blocked?.remove(id);m.members[i].reported?.remove(id)
                 m.members[i].favorites?.remove(id);m.members[i].bookmarks?.remove(id)
                 m.members[i].desk.orders.removeAll{$0.direct==id}
                 for j in m.members[i].desk.orders.indices {
@@ -141,11 +145,36 @@ enum AccountService {
             }
             m.orderNotices.removeAll{$0.user==id}
         }
+        return Array(media.subtracting(MediaService.files(m)))
     }
 }
 
 enum MediaService {
     static let ratio=3.0
+    // Only locally generated file names qualify for cleanup. Never interpret user text as paths.
+    static func files(_ m:Market)->Set<String> {
+        var found=Set<String>()
+        func collect(_ file:String?){
+            guard let file,file.hasSuffix(".jpg") || file.hasSuffix(".m4a"),
+                  UUID(uuidString:String(file.dropLast(4))) != nil else{return}
+            found.insert(file)
+        }
+        for u in m.members {
+            collect(u.profile.avatar?.file);collect(u.account.banner?.file)
+            for (_,shop) in u.shops ?? [:]{collect(shop.logo?.file);collect(shop.banner?.file)}
+            for item in u.profile.listings {collect(item.photo?.file)}
+            for photo in u.desk.draft.photos{collect(photo.file)}
+            for r in u.desk.orders {
+                for photo in r.photos ?? []{collect(photo.file)}
+                for q in r.quotes {
+                    for message in q.messages ?? []{collect(message.photo?.file);collect(message.audio)}
+                }
+            }
+        }
+        for record in m.records{collect(record.review?.photo?.file)}
+        for order in m.trades{for photo in order.photos{collect(photo.file)}}
+        return found
+    }
     static func image(_ m:Market,_ kind:String)->Attachment? {
         kind=="picture" ? m.shop.avatar:m.me.account.banner
     }

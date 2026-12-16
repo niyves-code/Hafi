@@ -650,3 +650,49 @@ do {
     precondition(m.me.erased==true && m.me.verifier.isEmpty && !m.login("25700013333",next))
     print("Profile, audit, payout protection, blockers, credentials, grace and expiry passed.")
 }
+
+do {
+    var market=Market()
+    market.installOrderSamples()
+    let owner=market.current
+    let primary=WalletService.primary
+    let allowed=ShopService.get(market,owner)
+    var changed=allowed
+    for key in ProfileConfig.required {
+        changed=allowed
+        switch key {
+        case "Name":changed["name"]=""
+        case "Category":changed["category"]=""
+        case "Location":changed["area"]=""
+        case "Logo":changed.logo=nil
+        case "Phone":changed.billing.phone=""
+        case "Working day":changed.days=[]
+        default:changed.holder=""
+        }
+        precondition(changed.missing.contains(key))
+        precondition(ShopService.save(&market,key:primary,details:changed) != nil)
+    }
+    changed=allowed;changed.status=1
+    precondition(ShopService.save(&market,key:primary,details:changed)==nil)
+    market.current=1
+    precondition(!market.visible.contains{$0.0==owner && $0.1.walletShop==nil})
+    precondition(!market.search("Tap repair").contains{$0.1.name.contains("PVC")})
+    precondition(market.register("25700015555",UUID().uuidString,["A","","B"]))
+    let id=market.current
+    let file=UUID().uuidString+".jpg"
+    MediaService.set(&market,"picture",Attachment(file:file,hint:""))
+    precondition(ShopService.chat(&market,2,primary).flatMap{ChatService.room(market,$0)} != nil)
+    AccountService.language(&market,3)
+    precondition(market.desk.draft.language==3 && market.desk.tabs.first=="Baza")
+    let next=UUID().uuidString
+    precondition(AccountService.reset(&market,phone:market.me.account.phone,otp:Market.otp,new:next,confirm:next,valid:true)==nil)
+    var bill=market.documents.first{$0.issued != nil}!
+    bill.buyer=id;bill.customer=BillingParty(market.me)
+    market.documents.insert(bill,at:0)
+    precondition(AccountService.deactivate(&market,word:"DELETE",proof:next,otp:"",reason:"")==nil)
+    precondition(!AccountService.restore(&market,today:Days.today+ProfileConfig.graceDays))
+    let removed=AccountService.purge(&market,today:Days.today+ProfileConfig.graceDays)
+    precondition(removed.contains(file) && market.documents.first?.customer.name=="Deleted account")
+    precondition(market.documents.first?.number==bill.number && market.me.desk.orders.isEmpty)
+    print("Required fields, closed shops, shop chat, OTP reset, media cleanup and financial anonymization passed.")
+}

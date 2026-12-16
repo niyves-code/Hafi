@@ -14,7 +14,7 @@ struct BillingParty:Codable,Equatable {
     init(_ person:Member) {
         let profile=person.profile,info=profile.billing
         name=person.fullName;shop=profile.name
-        phone=info.phone.isEmpty ? (Market.phoneOK(person.identity) ? "+"+person.identity:"—"):info.phone
+        phone=info.phone.isEmpty ? (Market.phoneOK(person.account.phone) ? "+"+person.account.phone:"—"):info.phone
         address=info.address.isEmpty ? profile.area:info.address
         tin=info.taxID
     }
@@ -154,7 +154,9 @@ enum InvoiceService {
     private static func draft(_ m:inout Market,seller:Int,buyer:Int,reference:String,ask:String?,category:String?,lines:[BillLine],today:Int,sample:Bool=false,branch:String?=nil)->String? {
         guard seller != buyer,m.members.indices.contains(seller),m.members.indices.contains(buyer),!lines.isEmpty else{return nil}
         if let existing=m.documents.first(where:{$0.reference==reference && $0.seller==seller}) {return existing.id}
-        let provider=m.members[seller],profile=provider.profile.billing
+        var provider=m.members[seller]
+        provider.profile=ShopService.provider(m,seller,branch ?? WalletService.primary)
+        let profile=provider.profile.billing
         var bill=Bill(seller:seller,buyer:buyer,reference:reference,ask:ask,category:category,vendor:BillingParty(provider),customer:BillingParty(m.members[buyer]),kind:profile.qualified ? .invoice:.receipt,lines:lines,created:today,french:profile.french,terms:profile.terms)
         if !profile.qualified {bill.vendor.tin=""}
         bill.branch=branch

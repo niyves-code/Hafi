@@ -68,7 +68,7 @@ enum ChatService {
         }
         return result.sorted{($0.messages.last?.time ?? 0)>($1.messages.last?.time ?? 0)}
     }
-    static func unread(_ m:Market)->Int {roomList(m).filter{!$0.blocked}.reduce(0){$0+$1.unread}}
+    static func unread(_ m:Market)->Int {m.me.account.alerts[1] ? roomList(m).filter{!$0.blocked}.reduce(0){$0+$1.unread}:0}
     static func room(_ m:Market,_ id:String)->Room? {roomList(m).first{$0.id==id}}
     static func open(_ m:inout Market,_ index:Int)->String? {
         guard let r=m.desk.selected,r.quotes.indices.contains(index),let seller=r.quotes[index].seller,seller != m.current else{return nil}

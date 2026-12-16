@@ -48,6 +48,7 @@ extension AccountService {
     static func language(_ m:inout Market,_ index:Int) {
         m.me.account.language=index
         if m.desk.english != (index != 1){m.desk.perform("language")}
+        m.desk.preferredLanguage=index
         m.desk.draft.language=index
     }
     static func reset(_ m:inout Market,phone:String,otp:String,new:String,confirm:String,valid:Bool)->String? {

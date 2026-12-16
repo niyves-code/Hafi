@@ -43,6 +43,7 @@ struct Block: Codable {
 
 struct Desk: Codable, Equatable {
     var english = false
+    var preferredLanguage:Int?
     var page = "ask"
     var part = "", price = "", warning = ""
     var amount = 1, area = 0, due = 0, delay = 0, current = 0
@@ -52,7 +53,16 @@ struct Desk: Codable, Equatable {
     var zones: [String] { ["Kinama", "Kamenge", "Asiatique"] }
     var times: [String] { [t("Maintenant","Now"), t("Aujourd’hui","Today"),t("Cette semaine","This week"),t("Flexible","Flexible")] }
     static let tabRoutes = ["ask","history","shop","profile","more"]
-    var tabs: [String] { [t("Demander","Ask"),t("Demandes","Requests"),t("Boutique","Shop"),t("Profil","Profile"),t("Plus","More")] }
+    var tabs: [String] {
+        if preferredLanguage==2{return ["Uliza","Maombi","Duka","Wasifu","Zaidi"]}
+        if preferredLanguage==3{return ["Baza","Ibisabo","Iduka","Umwidondoro","Ibindi"]}
+        return [t("Demander","Ask"),t("Demandes","Requests"),t("Boutique","Shop"),t("Profil","Profile"),t("Plus","More")]
+    }
+    var askTitle:String {
+        if preferredLanguage==2{return "Unahitaji nini?"}
+        if preferredLanguage==3{return "Ukeneye iki?"}
+        return t("Que cherchez-vous ?","What do you need?")
+    }
     var tab:Int { Self.tabRoutes.firstIndex(of:page) ?? (page=="quote" ? 2:1) }
     func t(_ fr: String, _ en: String) -> String { english ? en : fr }
     func money(_ total: Int) -> String {
