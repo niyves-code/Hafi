@@ -46,3 +46,23 @@ Shared/Marketplace.swift contains the shared marketplace, report intervals and i
 ## Fresh checkout
 
 Run `cd Native && ./prepare.zsh` before direct Xcode or Swift builds. Launcher scripts also run this step. A clean checkout creates an ignored LocalDemo.swift with a non-login fixture. Register locally or launch the iOS preview with both -HafiUITest and -HafiSeedTest for isolated sample data. Test credentials on the original Mac are private. Set HAFI_STORE_PASSWORD locally for the Android debug keystore. The SDKs in .tools and simulator IDs are machine-specific. Set IPHONE_ID and HAFI_DEVICE as needed.
+
+## Favorites and verified ratings
+
+Open Shop → Buyer and search by shop name, item or category. A listing links to its provider’s shop ratings, working calendar, bookmark and heart. Either save action adds the shop to More → Favorites. Toggle them separately. Ask again starts a draft for the selected provider using a recent purchase or an available listing.
+
+Open History & invoices and select a completed purchase. Rate the shop and the service in one submission with an optional public comment and picture. A review belongs to a single completed order. The seven-day edit window uses Bujumbura calendar days, including the submission day. An edit preserves its original date, owner reply and reports. Shop → Shop owner → Shop reviews allows a single public reply. Reports for fake or abusive content stay local.
+
+RankingConfig.swift centralizes tuning. Search and Ask share a weighted score with a smoothed star average, diminishing returns on review count, listing-level review evidence, proximity, calendar readiness and a small boost for the first 30 days. A Top rated label requires five ratings and a 4.5 average by default. The initial histogram includes anonymous demo counts alongside individual verified sample reviews. Seeded distances are illustrative. Unmeasured distances use a neighbourhood estimate.
+
+## Requests and messaging
+
+Requests → My Asks reuses the buyer history. Nearby Asks shows other buyers’ open requests with filters for category, proximity and urgency. Pick a working date and send a quote and short message. Open Chats from the message icon or More to search by name, negotiate, share media and block or report a user. Profile pictures appear when available, with initials otherwise. The buyer can accept the latest quote in either the room or My Asks. Confirm completion in My Asks to create the purchase. A directed Ask appears only to the selected seller. Only fictional shops respond automatically.
+
+ChatService.swift is a same-device mock. Switch between two local accounts to try both sides. Files live in the app sandbox. Messages, flags and unread counts do not sync or go to a moderation team. The seller sees a neighbourhood until the buyer accepts. Do not put sensitive details into free text, images or voice notes.
+
+## Before a real backend goes live
+
+- Authenticate both roles and scope every read and mutation to its authorized participant. Return a sanitized Nearby projection. Keep exact coordinates and media private, grant precise location only to the accepted provider and enforce blocks in both directions.
+- Verify order completion, buyer identity and distinct seller identity on the server. Enforce one review per order and one owner reply per review with database uniqueness constraints. Apply the original submission deadline using server time and reject edits to ownership, order ID or timestamp. Never accept client-supplied rating totals or aggregate counts.
+- Make offer acceptance transactional. Reject stale offers and closed Asks, verify availability and deliver messages only to participants. Use private uploads, abuse reporting, moderation and per-user read receipts. Keep adjustable values in a versioned server configuration. Verified-order rules must remain fixed.

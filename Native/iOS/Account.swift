@@ -2,7 +2,7 @@ import SwiftUI
 import CommonCrypto
 
 struct AccountRoot: View {
-    private static let testing = ProcessInfo.processInfo.arguments.contains("-HafiUITest")
+    static let testing = ProcessInfo.processInfo.arguments.contains("-HafiUITest")
     @State private var market: Market = {
         if AccountRoot.testing { return Market() }
         let defaults=UserDefaults.standard
@@ -115,10 +115,10 @@ struct AccountPage:View {
                     VStack(spacing:0) {
                         if step==0 {
                             HStack {Image(systemName:signup ? "phone":"at");TextField(signup ? "Phone number":"Email or phone",text:$login)
-                                .keyboardType(signup ? .phonePad:.emailAddress).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()}
+                                .keyboardType(signup ? .phonePad:.emailAddress).textContentType(AccountRoot.testing ? .oneTimeCode:.username).textInputAutocapitalization(.never).autocorrectionDisabled()}
                             .frame(minHeight:54)
                             Divider()
-                            HStack {Image(systemName:"lock");SecureField("Password",text:$password).textContentType(signup ? .newPassword:.password)}.frame(minHeight:54)
+                            HStack {Image(systemName:"lock");SecureField("Password",text:$password).textContentType(AccountRoot.testing ? .oneTimeCode:(signup ? .newPassword:.password))}.frame(minHeight:54)
                         } else if step==1 {
                             TextField("Six-digit code",text:$code).keyboardType(.numberPad).textContentType(.oneTimeCode).font(.title2.monospacedDigit()).frame(minHeight:60)
                         } else {

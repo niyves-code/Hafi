@@ -24,9 +24,11 @@ final class NavigationTests: XCTestCase {
         }
         try tap(app.segmentedControls.buttons["Sign Up"])
         try fill(app.textFields.firstMatch,"25712345678")
-        try fill(app.secureTextFields.firstMatch,String(UUID().uuidString.prefix(10)))
+        try fill(app.secureTextFields.firstMatch,String(UUID().uuidString.lowercased().prefix(8)))
         try tap(app.buttons["createAccount"])
-        try fill(app.textFields.firstMatch,"123456")
+        let later=XCUIApplication(bundleIdentifier:"com.apple.springboard").buttons["Not Now"]
+        if later.waitForExistence(timeout:1) {later.tap()}
+        try fill(app.textFields["Six-digit code"],"123456")
         try tap(app.buttons["Verify code"])
         try fill(app.textFields["First name"],"Alex")
         try fill(app.textFields["Middle name (optional)"],"B")
@@ -49,6 +51,7 @@ final class NavigationTests: XCTestCase {
         try tap(app.buttons["Disable"])
         capture("Shop")
         try tap(app.segmentedControls.buttons["Buyer"])
+        try fill(app.textFields["Search shops or services"],"Tap repair\n")
         try tap(app.buttons.containing(NSPredicate(format:"label CONTAINS 'Tap repair'")).firstMatch)
         _ = app.buttons["Simulate purchase"].waitForExistence(timeout:4)
         capture("Provider")
@@ -62,6 +65,12 @@ final class NavigationTests: XCTestCase {
         try tap(app.buttons.containing(NSPredicate(format:"label CONTAINS 'Tap repair'")).firstMatch)
         capture("Invoice")
         XCTAssertTrue(app.buttons["Download invoice · PDF"].exists)
+        try tap(app.buttons["Rate purchase"])
+        try tap(app.buttons["Shop 5 stars"])
+        try tap(app.buttons["Service or item 4 stars"])
+        capture("Rating")
+        try tap(app.buttons["Save rating"])
+        XCTAssertTrue(app.buttons["Edit rating"].waitForExistence(timeout:3))
         try tap(tabs["Requests"])
         try tap(tabs["Ask"])
         XCTAssertTrue(tabs["Ask"].exists)
@@ -109,5 +118,46 @@ final class NavigationTests: XCTestCase {
         app.buttons["Reports"].tap()
         XCTAssertTrue(app.staticTexts["Transactions"].waitForExistence(timeout:4))
         capture("SeedReports")
+    }
+
+    @MainActor func testCommunity() throws {
+        let app=XCUIApplication()
+        app.launchArguments=["-HafiUITest","-HafiSeedTest"]
+        app.launch()
+        func capture(_ name:String){
+            let a=XCTAttachment(screenshot:app.screenshot())
+            a.name=name;a.lifetime = .keepAlways;add(a)
+        }
+        let tabs=app.tabBars.firstMatch.buttons
+        XCTAssertTrue(tabs["Requests"].waitForExistence(timeout:8))
+        tabs["Requests"].tap()
+        app.segmentedControls.buttons["Nearby Asks"].tap()
+        XCTAssertTrue(app.buttons["Respond"].firstMatch.waitForExistence(timeout:4))
+        capture("Nearby")
+        app.buttons["Respond"].firstMatch.tap()
+        let price=app.textFields["Price · BIF"]
+        capture("Respond")
+        price.tap();price.typeText("18000")
+        let note=app.textFields["Short message"]
+        note.tap();note.typeText("I can come today")
+        app.buttons["Send response"].tap()
+        XCTAssertTrue(app.buttons["Send offer"].waitForExistence(timeout:5))
+        capture("SellerChat")
+        app.buttons["Done"].firstMatch.tap()
+        tabs["More"].tap()
+        app.buttons["Favorites"].tap()
+        XCTAssertTrue(app.buttons["Ask again"].firstMatch.waitForExistence(timeout:4))
+        capture("Favorites")
+        app.buttons["Ask again"].firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching:.any)["askText"].firstMatch.waitForExistence(timeout:4))
+        capture("AskAgain")
+        app.buttons["openChats"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Chats"].waitForExistence(timeout:4))
+        capture("Chats")
+        app.buttons["Done"].firstMatch.tap()
+        tabs["Shop"].tap()
+        app.buttons["Shop reviews"].firstMatch.tap()
+        XCTAssertTrue(app.textFields["Public reply"].waitForExistence(timeout:4))
+        capture("Reviews")
     }
 }
