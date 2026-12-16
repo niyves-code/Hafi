@@ -563,6 +563,7 @@ private struct Screen: Codable {
                 row("My Orders","Track deliveries and bookings","ordersBuyer")
                 row("Cart","Goods by seller","ordersCart")
             }else{
+                row("Shop Profile","Manage your shops and calendars","shops")
                 row("Order management","New orders, fulfilment and returns","ordersSeller")
                 row("Delivery jobs","Pickup and delivery","ordersRider")
                 row("Delivery settings","Fees and vehicle","ordersFees")
@@ -595,7 +596,6 @@ private struct Screen: Codable {
                     b.append(Block("manage",item.enabled ? "Disable":"Enable","","",[],i))
                 }
                 row("Shop reviews",market.reputation(market.current),"reviews",market.current)
-                row("Shop Profile","Manage your shops and calendars","shops")
                 row("Sales & taxes","Reports","reports")
                 row("Nearby Asks","Respond to other buyers","nearby")
                 calendar(market.shop)
