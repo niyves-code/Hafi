@@ -111,7 +111,7 @@ extension Market {
         var draft=AskDraft(text:item?.name ?? previous?.item ?? "")
         draft.language=me.account.language
         AIService.suggest(&draft)
-        draft.target=seller
+        draft.target=seller;draft.targetShop=shopKey
         desk.draft=draft
         desk.perform("ask")
     }

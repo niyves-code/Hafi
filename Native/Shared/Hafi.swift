@@ -22,6 +22,7 @@ struct Request: Codable, Equatable {
     var collected: Bool?
     var key:String?,posted:Double?,distance:Double?,direct:Int?
     var category:String?, date:Int?, photos:[Attachment]?, budget:String?
+    var targetShop:String?
     var status:String { !pending ? "Closed" : quotes.isEmpty ? "Open":"Has responses" }
     var info:String {[category,amount>1 ? "Qty \(amount)":nil,budget,date.map{Days.text($0)}].compactMap{$0}.filter{!$0.isEmpty}.joined(separator:" · ")}
     var label: String { part }

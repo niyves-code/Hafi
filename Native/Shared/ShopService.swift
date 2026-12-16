@@ -114,7 +114,7 @@ enum ShopService {
     static func summary(_ m:Market,_ seller:Int,_ key:String)->[String] {
         let d=get(m,seller,key)
         let verified=m.members[seller].account.verified && Market.identity(d.billing.phone)==m.members[seller].account.phone
-        return [d["short"],d["category"],d["sub"],d["summary"],d["description"],
+        return [statuses[d.status],d["short"],d["category"],d["sub"],d["summary"],d["description"],
             "Shop "+code(m,seller,key)+" · Since "+d["year"],
             d.languages.map{ProfileConfig.languages[$0]}.joined(separator:" · "),
             verified ? "✓ Phone verified":"",d.billing.phone,d["whatsapp"].isEmpty ? "":"WhatsApp "+d["whatsapp"],
@@ -127,10 +127,13 @@ enum ShopService {
     }
     static func chat(_ m:inout Market,_ seller:Int,_ key:String)->String? {
         guard seller != m.current,open(m,seller,key),!ChatService.blocked(m,seller) else{return nil}
-        if let room=ChatService.roomList(m).first(where:{$0.seller==seller && $0.buying && $0.pending}){return room.id}
+        for room in ChatService.roomList(m) where room.seller==seller && room.buying && room.pending {
+            let ask=m.desk.orders[room.order]
+            if ask.orderOnly==true && ask.targetShop==key {return room.id}
+        }
         let id=UUID().uuidString,d=get(m,seller,key)
         let q=Quote(shop:d["name"],total:0,minutes:0,thread:id,seller:seller)
-        let r=Request(part:"Shop enquiry · "+d["name"],amount:1,area:m.me.account.area,due:3,quotes:[q],orderOnly:true,key:UUID().uuidString,direct:seller)
+        let r=Request(part:"Shop enquiry · "+d["name"],amount:1,area:m.me.account.area,due:3,quotes:[q],orderOnly:true,key:UUID().uuidString,direct:seller,targetShop:key)
         m.desk.orders.append(r)
         return id
     }

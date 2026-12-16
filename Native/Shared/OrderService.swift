@@ -139,7 +139,7 @@ enum OrderService {
         guard let key=r.key,let seller=q.seller,seller != m.current,!m.trades.contains(where:{$0.ask==key}) else{return false}
         let service=listing?.service ?? !["Building materials","Groceries","Food","Goods","Agriculture","Phone bundles"].contains(r.category ?? "")
         var o=Trade(buyer:m.current,seller:seller,service:service,products:lines,listingIDs:[listing?.id ?? ""],ask:key,category:r.category)
-        o.walletShop=listing?.walletShop
+        o.walletShop=listing?.walletShop ?? (r.targetShop==WalletService.primary ? nil:r.targetShop)
         guard ShopService.open(m,seller,o.shopKey) else{return false}
         configureDelivery(m,&o);o.address=r.area
         if let listing,listing.timed {

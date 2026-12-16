@@ -57,7 +57,7 @@ enum ChatService {
                           buyer==m.current || seller==m.current else{continue}
                     let buying=buyer==m.current,peer=buying ? seller:buyer
                     let profile=m.members[peer].profile
-                    let name=buying ? profile.name:user.fullName
+                    let name=buying ? r.targetShop.map{ShopService.get(m,seller,$0)["name"]} ?? profile.name:user.fullName
                     guard query.isEmpty || AIService.clean(name).contains(AIService.clean(query)) else{continue}
                     let accepted=r.chosen==index && r.collected != false
                     let title=buying ? r.label:publicTitle(r)
@@ -157,8 +157,10 @@ enum ChatService {
         let existing=r.quotes.firstIndex{$0.seller==m.current}
         if let existing,let id=r.quotes[existing].thread{return id}
         let id=UUID().uuidString
-        var q=Quote(shop:m.shop.name,total:price,minutes:0,seller:m.current,km:card.km,availability:slot)
-        q.listingID=m.shop.listings.first{$0.enabled && AIService.category($0.name)==r.category}?.id
+        let shop=r.targetShop ?? WalletService.primary
+        let provider=ShopService.provider(m,m.current,shop)
+        var q=Quote(shop:provider.name,total:price,minutes:0,seller:m.current,km:card.km,availability:slot)
+        q.listingID=m.shop.listings.first{$0.enabled && ($0.walletShop ?? WalletService.primary)==shop && AIService.category($0.name)==r.category}?.id
         q.thread=id
         q.messages=[ChatMessage(sender:m.current,body:message,offer:price)]
         if let existing {m.members[card.buyer].desk.orders[i].quotes[existing]=q}

@@ -681,7 +681,17 @@ do {
     let id=market.current
     let file=UUID().uuidString+".jpg"
     MediaService.set(&market,"picture",Attachment(file:file,hint:""))
-    precondition(ShopService.chat(&market,2,primary).flatMap{ChatService.room(market,$0)} != nil)
+    let enquiry=ShopService.chat(&market,2,primary)!
+    precondition(ShopService.chat(&market,2,primary)==enquiry && !ChatService.accept(&market,enquiry))
+    let branch=WalletService.shops(market)[0].id
+    precondition(branch==primary)
+    let branchKey=market.members[owner].branches!.first!.id
+    let thread=ShopService.chat(&market,owner,branchKey)!
+    market.current=owner
+    precondition(ChatService.send(&market,thread,offer:5000))
+    market.current=id
+    precondition(ChatService.accept(&market,thread) && market.trades.first{$0.thread==thread}?.shopKey==branchKey)
+    market.trades.removeAll{$0.thread==thread}
     AccountService.language(&market,3)
     precondition(market.desk.draft.language==3 && market.desk.tabs.first=="Baza")
     let next=UUID().uuidString

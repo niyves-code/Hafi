@@ -10,7 +10,8 @@ struct AskDraft:Codable,Equatable {
     var photos=[Attachment]()
     var manual=Set<String>(), suggested=Set<String>()
     var question="",answer="", reviewed=""
-    var target:Int?
+    var target:Int? {didSet{if target != oldValue {targetShop=nil}}}
+    var targetShop:String?
     var query:String {text+" "+answer}
     var fingerprint:String {query+photos.map{$0.file}.joined()}
     var count:Int {min(9999,max(1,Int(quantity) ?? 1))}
@@ -238,7 +239,7 @@ extension Market {
     func matches(_ draft:AskDraft,today:Int=Days.today)->[Match] {
         guard !draft.query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !draft.photos.isEmpty else{return []}
         let offers=visible.filter{seller,item in
-            seller != current && !ChatService.blocked(self,seller) && (item.service || item.remaining-reserved(item.id,seller:seller)>=draft.count)
+            seller != current && (draft.target != seller || draft.targetShop==nil || draft.targetShop==(item.walletShop ?? WalletService.primary)) && !ChatService.blocked(self,seller) && (item.service || item.remaining-reserved(item.id,seller:seller)>=draft.count)
         }.map{($0.0,ShopService.provider(self,$0.0,$0.1.walletShop ?? WalletService.primary),$0.1,score($0.0,$0.1,today))}
         return AIService.match(draft,offers:offers,history:purchases,asks:desk.orders.filter{$0.orderOnly != true},today:today,market:self)
     }
@@ -254,7 +255,7 @@ extension Market {
             guard let seller=match.quote.seller else{return false}
             return members[seller].identity.isEmpty
         }
-        let request=Request(part:name,amount:draft.count,area:address.isEmpty ? desk.zones[desk.area]:address,due:draft.urgency,quotes:instant.map{$0.quote},key:UUID().uuidString,posted:Date().timeIntervalSince1970,direct:draft.target,category:draft.category,date:Days.today,photos:draft.photos,budget:draft.budget)
+        let request=Request(part:name,amount:draft.count,area:address.isEmpty ? desk.zones[desk.area]:address,due:draft.urgency,quotes:instant.map{$0.quote},key:UUID().uuidString,posted:Date().timeIntervalSince1970,direct:draft.target,category:draft.category,date:Days.today,photos:draft.photos,budget:draft.budget,targetShop:draft.targetShop)
         desk.orders.insert(request,at:0)
         desk.savedDraft=nil
         if let language=desk.preferredLanguage{desk.draft.language=language}
