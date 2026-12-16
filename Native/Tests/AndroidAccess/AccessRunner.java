@@ -8,8 +8,13 @@ import org.json.*;
 // Runs only in the debug instrumentation process. Use a seeded local demo account.
 public class AccessRunner extends Instrumentation {
     MainActivity a; Bundle args;
+    private SharedPreferences testStore;
     String report="";
     public void onCreate(Bundle b){args=b;start();}
+    @Override public void callActivityOnCreate(Activity activity,Bundle state){
+        if(activity instanceof MainActivity)((MainActivity)activity).marketStore=testStore;
+        super.callActivityOnCreate(activity,state);
+    }
     void act(String key,int index){runOnMainSync(()->a.act(key,index));waitForIdleSync();}
     void go(String key,String expect){act(key,0);check(expect);}
     void back(String expect){sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);SystemClock.sleep(220);waitForIdleSync();check(expect);}
@@ -110,10 +115,8 @@ public class AccessRunner extends Instrumentation {
         }finally{prefs.edit().remove("seenReply."+id+".1").apply();}
         report+=" navigation/targets/reselect/badges";
     }
-    // Use a throwaway local account. Restore the original store, even if an assertion fails.
+    // Use a throwaway account in the runner's isolated store.
     void profiles() throws Exception {
-        SharedPreferences store=a.getPreferences(0);
-        String saved=store.getString("market1",null);
         String start=java.util.UUID.randomUUID().toString(),next=start+"a1";
         String phone="257"+String.valueOf(System.currentTimeMillis()).substring(5);
         String[] files=new String[2];
@@ -174,15 +177,18 @@ public class AccessRunner extends Instrumentation {
             runOnMainSync(()->{a.fields.get("login").setText(phone);a.fields.get("secret").setText(next);});
             go("auth","grace");go("restore","core");
         } finally {
-            store.edit().putString("market1",saved).commit();
             for(String file:files)if(file!=null)a.deleteFile(file);
         }
     }
     public void onStart(){
         Bundle result=new Bundle();
         try{
+            // Let the normal startup path seed fresh orders before any acceptance deadlines expire.
+            testStore=getTargetContext().getSharedPreferences("access-runner",Context.MODE_PRIVATE);
+            if(!testStore.edit().clear().commit())throw new AssertionError("Cannot reset test marketplace");
             Intent i=getTargetContext().getPackageManager().getLaunchIntentForPackage("bi.hafi.nativepreview");
             a=(MainActivity)startActivitySync(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            if(a.marketStore!=testStore)throw new AssertionError("Test marketplace was not installed");
             for(int n=0;n<80 && a.view==null;n++)SystemClock.sleep(125);
             waitForIdleSync();
             report=a.getResources().getConfiguration().screenWidthDp+"dp font="+a.getResources().getConfiguration().fontScale;
@@ -216,7 +222,10 @@ public class AccessRunner extends Instrumentation {
             go("nearby","nearby");go("shop","shop");go("edit","editor");keyboard();
             go("newRate","rateEditor");back("editor");
             go("chats","chats");back("editor");back("shop");
-            go("ordersSeller","orders/queue");go("o.open","orders/detail");back("orders/queue");
+            go("ordersSeller","orders/queue");
+            open("o.open","Placed","orders/detail");
+            find("o.decline","Decline order");
+            back("orders/queue");
             for(int t=1;t<4;t++){act("o.tab",t);check("orders/queue");}
             open("o.open","Refund requested","orders/detail");
             go("o.refuse","orders/issue");back("orders/detail");back("orders/queue");back("shop");

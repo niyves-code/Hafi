@@ -37,6 +37,7 @@ public final class MainActivity extends Activity {
     EditText field;
     ScrollView scroll;
     LinearLayout body;
+    SharedPreferences marketStore;
     String saved;
     int dp(float v){return Math.round(v*getResources().getDisplayMetrics().density);}
     LinearLayout row(boolean vertical) {
@@ -72,6 +73,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
+        if(marketStore==null)marketStore=getPreferences(MODE_PRIVATE);
         pendingLink=getIntent().getDataString();pendingNotice=getIntent().getStringExtra("notice");
         splash();
     }
@@ -440,7 +442,7 @@ public final class MainActivity extends Activity {
         if(getCurrentFocus()!=null)getSystemService(InputMethodManager.class).hideSoftInputFromWindow(getCurrentFocus().getWindowToken(),0);
         String old=view==null?"":view.optString("route")+state.optString("page")+view.optString("orderPage");
         try {
-            if(key.equals("start"))saved=getPreferences(0).getString("market1",getPreferences(0).getString("desk",""));
+            if(key.equals("start"))saved=marketStore.getString("market1",marketStore.getString("desk",""));
             JSONObject packet=new JSONObject();
             packet.put("scrollY",String.valueOf(offset));
             if(field!=null)packet.put("core",field.getText().toString());
@@ -449,7 +451,7 @@ public final class MainActivity extends Activity {
             settings.authorize(key,packet);
             view=new JSONObject(new String(update(saved.getBytes(UTF_8),key.getBytes(UTF_8),i,packet.toString().getBytes(UTF_8)),UTF_8));
             state=view.getJSONObject("state");saved=view.getString("session");
-            getPreferences(0).edit().putString("market1",view.getString("storage")).apply();
+            marketStore.edit().putString("market1",view.getString("storage")).apply();
             JSONArray discard=view.getJSONArray("discard");
             for(int j=0;j<discard.length();j++)deleteFile(discard.getString(j));
             drawScreen();
@@ -628,7 +630,7 @@ public final class MainActivity extends Activity {
             shell.addView(root,0,new LinearLayout.LayoutParams(MATCH,0,1));
         }
         if(appliedDark!=darkMode()){appliedDark=darkMode();navigation.applyTheme();configureWindow(true);}
-        int replies=ReplyBadges.unread(getPreferences(0),state,view.optString("route"));
+        int replies=ReplyBadges.unread(marketStore,state,view.optString("route"));
         navigation.setProfile(view.optString("initials"),view.optString("avatar"));
         navigation.update(view.getJSONArray("tabs"),view.getInt("tab"),view.optBoolean("replyAlerts")?replies:0,view.optInt("unread"),en);
     }
