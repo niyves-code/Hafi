@@ -102,9 +102,12 @@ enum OrderService {
         else {m.basket.append(CartItem(buyer:user,seller:seller,listing:id,count:count))}
         return true
     }
-    static func checkout(_ m:Market,seller:Int,service:String?=nil)->Trade? {
+    static func branch(_ m:Market,_ entry:CartItem)->String? {
+        m.members[entry.seller].profile.listings.first{$0.id==entry.listing}?.walletShop
+    }
+    static func checkout(_ m:Market,seller:Int,service:String?=nil,branchID:String?=nil)->Trade? {
         guard seller != m.current,m.members.indices.contains(seller) else{return nil}
-        let selection=service.map{[CartItem(buyer:m.current,seller:seller,listing:$0,count:1)]} ?? cart(m).filter{$0.seller==seller}
+        let selection=service.map{[CartItem(buyer:m.current,seller:seller,listing:$0,count:1)]} ?? cart(m).filter{$0.seller==seller && branch(m,$0)==branchID}
         var products=[BillLine]()
         for entry in selection {
             guard let p=item(m,seller,entry.listing),p.service==(service != nil) else{return nil}
@@ -118,6 +121,7 @@ enum OrderService {
             o.reprice()
         }
         if let service {o.walletShop=item(m,seller,service)?.walletShop}
+        else {o.walletShop=branchID}
         o.category=AIService.category(o.title)
         o.delivery=o.service ? .visit:.pickup
         o.pickup=BillingParty(m.members[seller]).address
@@ -195,7 +199,7 @@ enum OrderService {
             guard let saved=m.trades.first(where:{$0.id==o.id && $0.ask==ask}),saved.products==o.products,saved.seller==o.seller,saved.listingIDs==o.listingIDs,saved.service==o.service,saved.duration==o.duration,saved.periods==o.periods else{return "Offer changed."}
             o.category=saved.category;o.walletShop=saved.walletShop
         } else {
-            guard var clean=checkout(m,seller:o.seller,service:o.service ? o.listingIDs.first:nil),clean.listingIDs==o.listingIDs else{return "Your cart changed. Review checkout again."}
+            guard var clean=checkout(m,seller:o.seller,service:o.service ? o.listingIDs.first:nil,branchID:o.walletShop),clean.listingIDs==o.listingIDs else{return "Your cart changed. Review checkout again."}
             o.category=clean.category;o.walletShop=clean.walletShop
             if let rate=o.duration {
                 guard let id=o.listingIDs.first,let listing=item(m,o.seller,id),listing.activeRates.contains(rate),
@@ -228,7 +232,7 @@ enum OrderService {
             guard paid(&work,&o,now) else{return "Could not confirm payment. No charge was made."}
         }
         link(&work,o)
-        if o.ask==nil && !o.service {work.basket.removeAll{$0.buyer==o.buyer && $0.seller==o.seller}}
+        if o.ask==nil && !o.service {work.basket.removeAll{$0.buyer==o.buyer && $0.seller==o.seller && o.listingIDs.contains($0.listing)}}
         work.trades.removeAll{$0.id==o.id}
         work.trades.insert(o,at:0)
         m=work

@@ -89,7 +89,7 @@ struct ShopHome:View {
         .toolbar {
             if !buyer {ToolbarItem(placement:.topBarTrailing){Button {editor=Listing()} label:{Label("Add listing",systemImage:"plus")}}}
         }
-        .sheet(item:$editor){ item in ListingEditor(listing:item,provider:market.shop,busy:market.blockedHours(market.current),onSave:{guard market.canSave($0) else{return false};market.save($0);return true}) }
+        .sheet(item:$editor){ item in ListingEditor(listing:item,provider:market.shop,shops:WalletService.shops(market),busy:market.blockedHours(market.current),onSave:{guard market.canSave($0) else{return false};market.save($0);return true}) }
         .sheet(item:$viewing){ item in
             if let pair=market.visible.first(where:{$0.1.id==item.id}){
                 NavigationStack {ListingDetail(market:$market,item:item,seller:pair.0,pricing:item.cheapest(filter)?.id)}
@@ -177,6 +177,7 @@ struct ListingEditor:View {
     @Environment(\.dismiss) private var dismiss
     @State var listing:Listing
     let provider:Provider
+    let shops:[WalletService.Shop]
     let busy:[Range<Int>]
     let onSave:(Listing)->Bool
     @State private var price=""
@@ -190,6 +191,11 @@ struct ListingEditor:View {
             Form {
                 Section("Details") {
                     Picker("Type",selection:$listing.service){Text("Service").tag(true);Text("Goods").tag(false)}.pickerStyle(.segmented)
+                    if shops.count>1 {
+                        Picker("Seller Wallet",selection:$listing.walletShop){
+                            ForEach(shops){shop in Text(shop.name).tag(shop.id==WalletService.primary ? nil:Optional(shop.id))}
+                        }
+                    }
                     TextField("Name",text:$listing.name).accessibilityIdentifier("listingName")
                     Pictures(photos:Binding(get:{listing.photo.map{[$0]} ?? []},set:{listing.photo=$0.first}),limit:1)
                     Button("Generate with AI",systemImage:"sparkles"){

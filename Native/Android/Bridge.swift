@@ -353,6 +353,9 @@ private struct Screen: Codable {
             page="rateEditor"
         case "toggleRate":
             if let rates=listing.rates,rates.indices.contains(index){listing.rates?[index].enabled.toggle()}
+        case "listingWallet":
+            let shops=WalletService.shops(market)
+            if shops.indices.contains(index){listing.walletShop=index==0 ? nil:shops[index].id}
         case "kind":listing.service=index==0
         case "availability":listing.available.toggle()
         case "publish":listing.enabled.toggle()
@@ -590,6 +593,11 @@ private struct Screen: Codable {
         case "editor":
             hero("Listing","Edit your service or product")
             choice("Type","kind",["Service","Goods"],listing.service ? 0:1)
+            let shops=WalletService.shops(market)
+            if shops.count>1 {
+                let selected=shops.firstIndex{$0.id==listing.walletShop} ?? 0
+                b.append(Block("period","Seller Wallet",shops[selected].name,"listingWallet",shops.map{$0.name},selected))
+            }
             field("Name","name")
             if let photo=listing.photo{b.append(Block("photos","","","removePhoto",[photo.file]))}
             else {b.append(Block("tools","","","listing"))}

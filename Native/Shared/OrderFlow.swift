@@ -71,7 +71,12 @@ struct OrderFlow:Codable {
             if !OrderService.change(&m,entry.seller,entry.listing,a=="more" ? 1:a=="remove" ? -entry.count:-1){failure="Quantity exceeds available stock."}
         case "checkout":
             if let o=OrderService.checkout(m,seller:i){begin(m,o)}
-            else {failure="Remove unavailable items to continue."}
+            else{failure="Review the items in this shop and try again."}
+        case "branchCheckout":
+            guard cart.indices.contains(i),let branch=OrderService.branch(m,cart[i]),
+                  let o=OrderService.checkout(m,seller:cart[i].seller,branchID:branch)
+            else{failure="Review the items in this shop and try again.";return}
+            begin(m,o)
         case "option","units","later","earlier":
             guard var o=checkout,o.service else{return}
             if a=="later" || a=="earlier" {
@@ -187,23 +192,32 @@ struct OrderFlow:Codable {
             if cart.isEmpty {note("Your cart is empty. Add goods from the Buyer tab.")}
             for seller in Set(cart.map{$0.seller}).sorted(){
                 let p=m.members[seller].profile
-                card(p.name,p.area)
-                var total=0
-                for (i,entry) in cart.enumerated() where entry.seller==seller {
-                    if let item=OrderService.item(m,seller,entry.listing) {
-                        let line=BillLine(item,quantity:entry.count)
-                        total+=line.total
-                        b.append(Block("quantity",item.name,String(entry.count),"o.adjust",[],i))
-                        note(money(line.total)+" · \(item.remaining) in stock")
-                    }else {note("Listing unavailable")}
-                    button("Remove","remove",i)
+                let groups=Dictionary(grouping:cart.indices.filter{cart[$0].seller==seller}){
+                    OrderService.branch(m,cart[$0]) ?? WalletService.primary
                 }
-                button("Checkout · "+money(total),"checkout",seller,true)
+                for id in groups.keys.sorted(){
+                    guard let rows=groups[id],let first=rows.first else{continue}
+                    let branch=m.members[seller].branches?.first{$0.id==id}
+                    card(branch?.name ?? p.name,p.area)
+                    var total=0
+                    for i in rows {
+                        let entry=cart[i]
+                        if let item=OrderService.item(m,seller,entry.listing) {
+                            let line=BillLine(item,quantity:entry.count)
+                            total+=line.total
+                            b.append(Block("quantity",item.name,String(entry.count),"o.adjust",[],i))
+                            note(money(line.total)+" · \(item.remaining) in stock")
+                        }else {note("Listing unavailable")}
+                        button("Remove","remove",i)
+                    }
+                    button("Checkout · "+money(total),branch==nil ? "checkout":"branchCheckout",branch==nil ? seller:first,true)
+                }
             }
         case "checkout":
             guard let o=checkout else{return []}
             let p=m.members[o.seller].profile
-            hero(o.service ? "Book a slot":"Checkout",p.name+" · "+p.area)
+            let name=m.members[o.seller].branches?.first{$0.id==o.walletShop}?.name ?? p.name
+            hero(o.service ? "Book a slot":"Checkout",name+" · "+p.area)
             if o.service {
                 if let r=o.duration {
                     if o.ask==nil,let id=o.listingIDs.first,let item=OrderService.item(m,o.seller,id) {
@@ -335,6 +349,7 @@ struct OrderFlow:Codable {
             if o.delivery != .pickup {card(o.service ? "Service address":"Drop-off",o.address)}
             summary(o)
             if seller {
+                if let shop=WalletService.shops(m).first(where:{$0.id==o.shopKey}){note("Seller Wallet · "+shop.name)}
                 for (title,value) in WalletService.split(m,o){card(title,WalletService.money(value))}
                 if !o.closed && !o.problem && [.pending,.held].contains(o.payment.state) {
                     note("Estimated commission · "+TaxConfig.rateLabel(WalletService.rate(o)))

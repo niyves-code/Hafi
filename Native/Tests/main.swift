@@ -569,3 +569,42 @@ do {
     precondition(W.history(auto).contains{$0.order==released.id && $0.kind == .commission && $0.charge==W.amount(released)})
     print("Wallet passed settlement, payout, posting, rounding, netting, links, reversals, aging, privacy and cash limit tests.")
 }
+
+// Two shops under one owner must not share a cart charge or debt collection.
+do {
+    typealias W=WalletService
+    var m=Market()
+    m.installOrderSamples()
+    let primary=m.shop.listings.first{!$0.service && $0.enabled}!
+    let branch=W.shops(m)[1].id
+    var other=primary
+    other.name="Branch fitting";other.id=UUID().uuidString
+    other.walletShop="unknown"
+    precondition(!m.canSave(other))
+    other.walletShop=branch
+    m.save(other)
+    let debt=W.balance(m,shop:W.primary).owed,opening=W.balance(m,shop:branch)
+    m.current=1
+    precondition(OrderService.change(&m,0,primary.id,1))
+    precondition(OrderService.change(&m,0,other.id,2))
+    var flow=OrderFlow("cart")
+    let blocks=flow.blocks(m)
+    precondition(blocks.contains{$0.action=="o.checkout"})
+    let button=blocks.first{$0.action=="o.branchCheckout"}!
+    flow.update(&m,button.action,button.index)
+    var order=flow.checkout!
+    precondition(order.walletShop==branch && order.listingIDs==[other.id])
+    order.payment.commissionRate=0
+    precondition(OrderService.submit(&m,order,approved:true)==nil)
+    precondition(OrderService.cart(m).map{$0.listing}==[primary.id])
+    m.current=0
+    precondition(W.balance(m,shop:branch).held==opening.held+order.total)
+    for step in ["accept","advance","advance","advance"]{precondition(OrderService.act(&m,order.id,step))}
+    m.current=1
+    precondition(OrderService.act(&m,order.id,"confirm"))
+    m.current=0
+    order=m.trades.first{$0.id==order.id}!
+    precondition(W.amount(order)>0 && W.balance(m,shop:branch).available==opening.available+order.total-W.amount(order))
+    precondition(W.balance(m,shop:W.primary).owed==debt)
+    print("Multi-shop checkout, payout attribution and debt isolation passed.")
+}

@@ -186,6 +186,7 @@ struct Market: Codable, Equatable {
     }
     func canSave(_ listing:Listing)->Bool {
         guard listing.valid,listing.remaining>=reserved(listing.id) else{return false}
+        if let id=listing.walletShop,me.branches?.contains(where:{$0.id==id}) != true {return false}
         if let old=shop.listings.first(where:{$0.id==listing.id}),old.service != listing.service && inUse(old.id) {return false}
         return true
     }
