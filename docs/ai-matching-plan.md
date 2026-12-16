@@ -1,6 +1,6 @@
 # Hafi AI matching plan
 
-**Plan approved.** Feature 1 starts on `feature/ai-matching` from the merged `develop` commit `1a63d65`. Only request understanding is in scope for this commit. All processing stays local. No release build, backend integration or merge is part of this work. The following inventory describes the app before Feature 1.
+**Feature 1 approved.** Feature 2 builds on `4080e12` on `feature/ai-matching`, originally branched from `develop` at `1a63d65`. All processing stays local. No release build, backend integration or merge is part of this work. The following inventory describes the app before Feature 1.
 
 ## What exists
 
@@ -126,14 +126,25 @@ Write the new tests first. Use deterministic fixtures, fixed clocks and a replac
 | Lint | No checked-in lint configuration or lint command was found. Xcode's `swift-format` and the SDK's Android `lint` are installed. Before feature 1, validate strict Swift lint over tracked sources and Android lint with the current manual Java build, manifest, sources and compiled classes. Document a reproducible invocation and any pre-existing failures. Never silently suppress failures or treat an unsupported invocation as success. |
 | Commit | Review the scoped diff, check for secrets and run `git diff --check`. Include the evidence entry in the corresponding feature commit. |
 
-**Stop rule.** A failure, skipped test, unavailable required runner or incomplete lint run blocks completion and the next feature. Fix and rerun the full checks. If blocked, record and report the exact blocker. Passing local mocks does not verify production AI, cross-device stock or remote notifications.
+### Accepted Swift lint baseline
+
+The approved reference is Feature 1 at `4080e12`, measured from `Native/` with Xcode 27.2 and swift-format 6.4.4. Count both errors and diagnostic notes, as in the original log. The two commands have different style settings and must be compared to their own baseline.
+
+| Command | Diagnostic lines | Errors | Notes |
+| --- | ---: | ---: | ---: |
+| `xcrun swift-format lint --strict $(git ls-files '*.swift') 2>&1` | 44,842 | 44,824 | 18 |
+| `xcrun swift-format lint --strict --configuration '{"indentation":{"spaces":4},"lineLength":120}' $(git ls-files '*.swift') 2>&1` | 35,873 | 35,855 | 18 |
+
+Set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` and stage new Swift files before counting. Both strict invocations return 1 on the accepted formatting backlog. Capture their complete output, count lines with `wc -l` and errors with `grep -c ': error:'`. Neither total may increase. Continue using the four-space, 120-column configuration for changed lines. Intersect the reported file and line numbers with the added lines from `git diff --relative -U0 <previous-commit> -- '*.swift'`, including whole new files. Require zero findings there. A tool error, missing file or incomplete run is a failure. Repository-wide reformatting is deferred.
+
+**Stop rule.** A new lint finding on changed lines, an increased baseline, a failed or skipped test, an unavailable required runner or an incomplete lint run blocks completion and the next feature. Fix and rerun the full checks. If blocked, record and report the exact blocker. Passing local mocks does not verify production AI, cross-device stock or remote notifications.
 
 ## Implementation log
 
 | Feature | Built | Tests added | Results | Unfinished or unverified |
 | --- | --- | --- | --- | --- |
-| 1. Understanding | Local request interpretation on both platforms | Shared, bridge, iOS and Android tests below | See validation below | Repository-wide strict Swift lint remains open. Stop before Feature 2. |
-| 2. Matching | Pending | None | Not run | Eligibility, score and chat |
+| 1. Understanding | Local request interpretation on both platforms | Shared, bridge, iOS and Android tests below | See validation below | Formatting backlog accepted as the baseline above. |
+| 2. Matching | Local nearby search and private match chat | Shared, bridge and native regressions | Passed full suites and baseline checks below | Mock data only. Tooling warnings documented below. |
 | 3. Stock | Pending | None | Not run | Inventory and reminders |
 | 4. Past sellers | Pending | None | Not run | Sale history and fallback |
 | 5. Listing | Pending | None | Not run | Prefill and confirmation |
@@ -155,7 +166,7 @@ Write the new tests first. Use deterministic fixtures, fixed clocks and a replac
 | Android API 34, emulator-5554 | Passed full, navbar, profiles and blockers modes. Full instrumentation reported `ask/preview/focus/single-send`. The test typed two successive prompts, kept the same input and selection, overrode the budget and submitted new text immediately. It asserted the resulting order count and fields. |
 | iPhone 17 Pro simulator | Both full runs passed 17/17, including Ask with a BIF ceiling and one-tap submission. The final xcresult summary confirms 17 passed, 0 failed and 0 skipped in the suite. Xcode could not collect post-test simulator diagnostics because its collector could not locate simctl. The simulator and standalone simctl worked. |
 | Android lint | 0 errors and 2 existing manifest warnings for backup rules and the application icon. The Java compiler reported 11 existing deprecation warnings. |
-| Swift lint | Full default `swift-format lint --strict` returned 1 with 44,842 diagnostics, down from 44,968 at the base commit. With four-space indentation and a 120-column line length the strict run returned 1 with 35,873 diagnostics versus 36,546 at the base. None of the four-space diagnostics point at an added line. This is a repository-wide lint failure, not a passing gate. The new provider passes strict lint with the four-space configuration. |
+| Swift lint | Full default `swift-format lint --strict` returned 1 with 44,842 diagnostics, down from 44,968 at the base commit. With four-space indentation and a 120-column line length the strict run returned 1 with 35,873 diagnostics versus 36,546 at the base. None of the four-space diagnostics point at an added line. These counts became the accepted baseline after Feature 1 review. The new provider passes strict lint with the four-space configuration. |
 
 **Reproduction.** Use Xcode 27.2, Swift 6.4.2, swift-format 6.4.4, javac 17.0.9 and Android lint 8.3.0. Run from `Native/` with local demo configuration and the debug signing environment already set. The shell commands below keep test artifacts in ignored build folders. The Android runner README gives the manual sign-in steps.
 
@@ -196,3 +207,24 @@ xcrun swift-format lint --strict --configuration '{"indentation":{"spaces":4},"l
 ```
 
 For the changed-line comparison, intersect the four-space diagnostics by file and line with the added ranges from `git diff -U0 1a63d65 HEAD -- '*.swift'`. Use the full diagnostic log for the repository status. No lint rules were disabled. The project-wide formatting backlog was left outside this feature commit.
+
+### Feature 2 implementation and validation
+
+**Scope.** Ask and buyer search call the same local Swift eligibility and scoring code in `Shared/MatchingService.swift`. Only open shops, active accounts, enabled listings, sufficient unreserved goods and bookable services qualify. The buyer's own listings and blocked relationships are excluded. Service prices and availability use the selected duration and calendar. Public inventory, result taps and checkout recheck availability. Owners can still manage unavailable inventory.
+
+**Ranking.** `Shared/RankingConfig.swift` sets a 5 km straight-line radius, 40 points for distance, 35 for confidence-adjusted seller reputation and 25 for budget fit on the quoted total. Missing budgets rescale the other two components to 100. The first five completed sales rule adds 5 points at 0–4 sales. Unique order IDs across branches prevent double counting mirrored purchase records. A refunded order does not count. The age badge and personal history do not affect rank. Ties use distance and then a stable owner, branch and listing ID.
+
+**Location and privacy.** A coordinate search requires valid pins. Text-only searches use exact normalized neighbourhood matches and show an approximate label without invented distances. Seed version 10 replaces the old shared placeholder on fictional shops with distinct mock pins. Both clients open a private enquiry from an Ask result. Optional `enquiryKey` fields on the draft and request allow repeat taps to reuse a conversation. Opening one sends no message, starts no purchase and shares no precise address. Shop browsing retains listing details and booking.
+
+**Test sequence.** Added the shared regression tests first and confirmed the pre-change types failed compilation on the new listing assertions. Reused the Feature 1 commands above with `.build/matching` as the output directory and `4080e12` as the diff base.
+
+| Check | Result |
+| --- | --- |
+| Shared Swift | Passed. Covered stock and reservations, stale checkout, self and blocked accounts, inactive shops and sellers, valid and invalid pins, radius boundaries, nearer equal sellers, unrated sellers, rating confidence, budget bounds and missing budgets, multi-day calendar coverage, sales 4→5, mirrored orders, refunds, stable ties, separate listings, private branch chat and stale taps. Existing order-flow checks also passed. |
+| Android Swift bridge | Passed. Checked the listing action, linked chat, Back, reopening and existing order flows. |
+| Android API 34 | All four instrumentation modes passed on `emulator-5554` (full, navbar, profiles and blockers). The full suite opened the match twice, checked for an empty offer, verified no duplicate enquiry and sent the edited Ask once. The initial emulator disconnected after installation. A cold, headless restart, debug reinstall and runner install succeeded. After all four passing results, the emulator process returned 139 on explicit shutdown with `adb emu kill`. |
+| iPhone 17 Pro simulator | The Xcode result bundle confirmed 17 passed, 0 failed, 0 skipped. The Ask test opened an empty chat, returned to the draft and sent it. After the suite, Xcode's diagnostic collector again failed to locate `simctl` (exit 72). Standalone `xcrun --find simctl` resolved it. |
+| Android lint | 0 errors and 2 existing manifest warnings. The Java compiler's 11 deprecation warnings matched the previous log. |
+| Swift lint | Default strict output fell from 44,842 to 44,443 lines (44,425 errors and 18 notes). Four-space strict output fell from 35,873 to 34,953 (34,935 errors and 18 notes). Both returned 1 as expected. Across 661 added lines in 16 Swift files, the four-space changed-line check found zero diagnostics. The unconfigured formatter still reports 698 on those lines due to its different indentation, line length and blank-line rules. |
+
+**Limitations.** The tests use simulated coordinates, accounts, inventory and chats on a single device. They do not validate real GPS accuracy, concurrent inventory updates or remote message delivery. Stock reminders and past-seller fallback remain separate features.

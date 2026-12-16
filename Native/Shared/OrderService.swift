@@ -97,7 +97,9 @@ enum OrderService {
         let i=m.basket.firstIndex{$0.buyer==user && $0.listing==id && $0.seller==seller}
         let count=(i.map{m.basket[$0].count} ?? 0)+delta
         if count<=0,let i {m.basket.remove(at:i);return true}
-        guard let product=item(m,seller,id),!product.service,count>0,count<=min(product.remaining-m.reserved(id,seller:seller),OrderConfig.maxQuantity) else{return false}
+        guard let product = item(m, seller, id), !product.service, count <= OrderConfig.maxQuantity,
+            MatchingService.available(m, seller: seller, item: product, quantity: count)
+        else { return false }
         if let i {m.basket[i].count=count}
         else {m.basket.append(CartItem(buyer:user,seller:seller,listing:id,count:count))}
         return true
@@ -110,7 +112,9 @@ enum OrderService {
         let selection=service.map{[CartItem(buyer:m.current,seller:seller,listing:$0,count:1)]} ?? cart(m).filter{$0.seller==seller && branch(m,$0)==branchID}
         var products=[BillLine]()
         for entry in selection {
-            guard let p=item(m,seller,entry.listing),p.service==(service != nil) else{return nil}
+            guard let p = item(m, seller, entry.listing), p.service == (service != nil),
+                MatchingService.available(m, seller: seller, item: p, quantity: entry.count)
+            else { return nil }
             products.append(BillLine(p,quantity:entry.count))
         }
         guard !products.isEmpty else{return nil}
@@ -137,6 +141,11 @@ enum OrderService {
     static func acceptOffer(_ m:inout Market,request:Int,quote:Int,lines:[BillLine],listing:Listing?)->Bool {
         let r=m.desk.orders[request],q=r.quotes[quote]
         guard let key=r.key,let seller=q.seller,seller != m.current,!m.trades.contains(where:{$0.ask==key}) else{return false}
+        if q.listingID != nil {
+            guard let listing, MatchingService.available(m, seller: seller, item: listing, quantity: r.amount),
+                r.targetShop == nil || r.targetShop == (listing.walletShop ?? WalletService.primary)
+            else { return false }
+        }
         let service=listing?.service ?? !["Building materials","Groceries","Food","Goods","Agriculture","Phone bundles"].contains(r.category ?? "")
         var o=Trade(buyer:m.current,seller:seller,service:service,products:lines,listingIDs:[listing?.id ?? ""],ask:key,category:r.category)
         o.walletShop=listing?.walletShop ?? (r.targetShop==WalletService.primary ? nil:r.targetShop)
@@ -216,7 +225,9 @@ enum OrderService {
             guard clean.products==o.products else{return "Price changed. Review checkout again."}
         }
         let shopInfo=ShopService.get(m,o.seller,o.shopKey)
-        guard ShopService.open(m,o.seller,o.shopKey) else{return "This shop is not accepting orders."}
+        guard ShopService.open(m, o.seller, o.shopKey), !ChatService.blocked(m, o.seller) else {
+            return "This shop is not accepting orders."
+        }
         if o.itemsTotal < (Int(shopInfo["minimum"]) ?? 0){return "This order is below the shop minimum."}
         if !o.service && !shopInfo.delivery.contains(o.delivery){return "Choose a delivery method offered by this shop."}
         guard available(m,o) else{return "Stock or price changed. Check the listing."}

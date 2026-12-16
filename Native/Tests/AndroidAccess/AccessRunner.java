@@ -67,10 +67,24 @@ public class AccessRunner extends Instrumentation {
                 !"Kinama".equals(a.fields.get("address").getText().toString()) ||
                 !"2".equals(a.fields.get("qty").getText().toString()))
             throw new AssertionError("Missing automatic Ask suggestions");
+        JSONArray blocks=a.view.getJSONArray("blocks");
+        String match="";
+        for(int i=0;i<blocks.length();i++){
+            String action=blocks.getJSONObject(i).optString("action");
+            if(action.startsWith("matchChat.")){match=action;break;}
+        }
+        if(match.isEmpty())throw new AssertionError("No matching rice listing");
+        go(match,"chat");
+        find("","Awaiting offer");
+        back("core");
         int before=a.state.getJSONArray("orders").length();
+        go(match,"chat");
+        back("core");
+        if(a.state.getJSONArray("orders").length()!=before)throw new AssertionError("Duplicate enquiry");
+        EditText restored=a.fields.get("askText");
         runOnMainSync(()->{
             a.fields.get("high").setText("18000");
-            input.setText("3 bags of rice in Kinama today under 20 000 FBu");
+            restored.setText("3 bags of rice in Kinama today under 20 000 FBu");
             a.act("submit",0);
         });
         SystemClock.sleep(600);

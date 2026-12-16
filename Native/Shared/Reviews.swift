@@ -19,7 +19,7 @@ struct Stars:Equatable {
     var quality:Double {
         typealias C=RankingConfig
         let adjusted=(Double(sum)+C.priorStars*C.priorCount)/(Double(count)+C.priorCount)
-        return adjusted/5*C.rating + Double(count)/(Double(count)+C.volumeScale)*C.volume
+        return adjusted / 5
     }
 }
 extension Provider {
@@ -42,31 +42,9 @@ extension Market {
         }
         return result
     }
-    func score(_ seller:Int,_ listing:Listing,_ now:Int)->Double {
-        typealias C=RankingConfig
-        let p=ShopService.provider(self,seller,listing.walletShop ?? WalletService.primary)
-        let shop=stars(seller), service=stars(seller,item:listing.id)
-        let share=service.count>0 ? C.serviceShare:0
-        let quality=shop.quality*(1-share)+service.quality*share
-        let km=p.km ?? C.unknownDistanceKm
-        let days=listing.bookable ? p.daysUntilOpen(now):7
-        let ready=days==7 ? 0:C.availability/Double(1+days)
-        return quality+ready+C.distance/(1+km/C.distanceScaleKm)+(p.isNew(now) ? C.newBoost:0)
-    }
-    func search(_ term:String,today:Int=Days.today,filter:RateFilter=RateFilter())->[(Int,Listing)] {
-        let query=AIService.clean(term)
-        let category=AIService.category(query)
-        let values=visible.filter {seller,item in
-            guard filter.accepts(item) else{return false}
-            let shop=ShopService.get(self,seller,item.walletShop ?? WalletService.primary)
-            let text=AIService.clean([item.name,item.summary,shop["name"],shop["short"]].joined(separator:" "))
-            return query.isEmpty || text.contains(query) || (category != "Other" && AIService.category(item.name)==category && AIService.compatible(query,with:item.name,category:category))
-        }
-        return values.map{pair in (pair,score(pair.0,pair.1,today))}.sorted{$0.1>$1.1}.map{$0.0}
-    }
     func reputation(_ seller:Int)->String {
         let provider=members[seller].profile
-        return (provider.isNew(Days.today) ? "New · ":"")+stars(seller).label+(provider.km.map{" · \($0) km"} ?? "")
+        return (provider.isNew(Days.today) ? "New · " : "") + stars(seller).label
     }
     func eligible(_ r:Record,today:Int=Days.today)->Bool {
         r.buyer==current && r.seller != current && members.indices.contains(r.seller)

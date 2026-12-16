@@ -103,7 +103,11 @@ struct ShopReviews:View {
                     ForEach(lines.indices,id:\.self){Text(lines[$0])}
                 }
                 DisclosureGroup("Listings"){
-                    let listings=p.listings.filter{$0.enabled && ($0.walletShop ?? WalletService.primary)==key}
+                    let listings = p.listings.filter {
+                        ($0.walletShop ?? WalletService.primary) == key
+                            && (seller == market.current
+                                || MatchingService.available(market, seller: seller, item: $0, quantity: 1))
+                    }
                     if listings.isEmpty {Text("No listings yet")}
                     ForEach(listings){item in NavigationLink(item.name){ListingDetail(market:$market,item:item,seller:seller)}}
                 }

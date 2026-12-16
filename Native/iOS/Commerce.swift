@@ -74,7 +74,9 @@ struct ShopHome:View {
     @State private var query=""
     @State private var editor:Listing?
     @State private var removing:Listing?
-    @State private var viewing:Listing?
+    @State private var viewing: Match?
+    @State private var near: String?
+    private var results: [Match] { market.rankedSearch(query, area: near, filter: filter) }
     var body:some View {
         List {
             Picker("Shop view",selection:$buyer){Text("Shop owner").tag(false);Text("Buyer").tag(true)}
@@ -85,9 +87,14 @@ struct ShopHome:View {
             if !buyer {ToolbarItem(placement:.topBarTrailing){Button {editor=Listing()} label:{Label("Add listing",systemImage:"plus")}}}
         }
         .sheet(item:$editor){ item in ListingEditor(listing:item,provider:market.shop,tax:{ShopService.get(market,market.current,$0 ?? WalletService.primary).tax},shops:WalletService.shops(market),busy:market.blockedHours(market.current),onSave:{guard market.canSave($0) else{return false};market.save($0);return true}) }
-        .sheet(item:$viewing){ item in
-            if let pair=market.visible.first(where:{$0.1.id==item.id}){
-                NavigationStack {ListingDetail(market:$market,item:item,seller:pair.0,pricing:item.cheapest(filter)?.id)}
+            .sheet(item: $viewing) { selected in
+                if let match = results.first(where: { $0.id == selected.id }) {
+                    NavigationStack {
+                        ListingDetail(
+                            market: $market, item: match.item, seller: match.seller, pricing: match.quote.duration?.id)
+                    }
+                } else {
+                    ContentUnavailableView("Listing unavailable", systemImage: "storefront")
             }
         }
         .confirmationDialog("Remove this listing?",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),titleVisibility:.visible,presenting:removing){item in
@@ -144,26 +151,42 @@ struct ShopHome:View {
         Section("Services & goods") {
             TextField("Search shops or services",text:$query).submitLabel(.search)
             DurationFilter(filter:$filter)
-            let results=market.search(query,filter:filter)
-            if results.isEmpty {
-                Text("No matches. Change your search or clear the filters.")
-                Button("Reset search"){query="";filter=RateFilter()}
-            }
-            ForEach(results.map{$0.1}){item in
-                if let i=market.visible.first(where:{$0.1.id==item.id})?.0 {
-                    Button {viewing=item} label:{
-                        HStack(spacing:13) {
-                            Image(systemName:item.service ? "wrench.and.screwdriver.fill":"shippingbox.fill").frame(width:40,height:40).background(Color.hafi.opacity(0.12),in:Circle()).foregroundStyle(Color.hafi)
-                            VStack(alignment:.leading,spacing:4) {
-                                Text(item.name).font(.headline)
-                                Text(ShopService.get(market,i,item.walletShop ?? WalletService.primary)["name"]+" · "+ShopService.get(market,i,item.walletShop ?? WalletService.primary)["area"]+" · "+market.reputation(i)).font(.caption).foregroundStyle(.secondary)
-                                Text(item.bookable ? item.priceLabel(filter):"Unavailable").font(.subheadline.weight(.medium)).foregroundStyle(Color.hafi)
-                            }
-                            Spacer()
-                            Image(systemName:"chevron.right").foregroundStyle(.tertiary)
-                        }.padding(.vertical,5).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+            TextField(
+                "Neighbourhood or coordinates",
+                text: Binding(
+                    get: { near ?? market.me.account.area }, set: { near = $0 }
+                )
+            ).accessibilityLabel("Near")
+            let matches = results
+            if matches.isEmpty {
+                Text("No matches. Try another area or clear the filters.")
+                Button("Reset search") {
+                    query = ""
+                    near = nil
+                    filter = RateFilter()
                 }
+            }
+            ForEach(matches) { match in
+                let item = match.item
+                Button {
+                    viewing = match
+                } label: {
+                    HStack(spacing: 13) {
+                        Image(systemName: item.service ? "wrench.and.screwdriver.fill" : "shippingbox.fill")
+                            .frame(width: 40, height: 40).background(Color.hafi.opacity(0.12), in: Circle())
+                            .foregroundStyle(Color.hafi)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.name).font(.headline)
+                            Text(
+                                match.quote.shop + " · " + market.reputation(match.seller) + " · " + match.distanceLabel
+                            )
+                            .font(.caption).foregroundStyle(.secondary)
+                            Text(item.priceLabel(filter)).font(.subheadline.weight(.medium)).foregroundStyle(Color.hafi)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                    }.padding(.vertical, 5).contentShape(Rectangle())
+                }.buttonStyle(.plain)
             }
         }
     }
@@ -272,7 +295,7 @@ struct ListingDetail:View {
             }
         }.navigationTitle(item.kind).navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge:.bottom) {
-            let available=item.bookable && (item.service ? !shop.days.isEmpty:item.remaining>0)
+                let available = MatchingService.available(market, seller: seller, item: item, quantity: 1)
             if seller==market.current {Text("Your listing · Edit in Shop owner").padding()} else {
                 PrimaryAction(title:available ? (item.service ? "Book a slot":"Add to cart"):"Unavailable",icon:item.service ? "calendar":"cart"){
                     var flow=OrderFlow()

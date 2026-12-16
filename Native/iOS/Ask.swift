@@ -5,6 +5,8 @@ struct AskComposer:View {
     @Binding var draft:AskDraft
     @StateObject private var capture=AskCapture()
     @FocusState private var focus:String?
+    @State private var enquiry: String?
+    @State private var showChat = false
     @Environment(\.dynamicTypeSize) private var size
     private var desk:Desk {market.desk}
     private func manual<T>(_ path:WritableKeyPath<AskDraft,T>,_ label:String)->Binding<T>{
@@ -123,23 +125,31 @@ struct AskComposer:View {
         if !matches.isEmpty {
             VStack(alignment:.leading,spacing:14) {
                 Label("AI suggested",systemImage:"sparkles").font(.headline).foregroundStyle(Color.hafi)
-                Text("Ask everyone matched, or select one provider.").font(.footnote).foregroundStyle(.secondary)
-                ForEach(matches.indices,id:\.self){i in
-                    let match=matches[i],q=match.quote
-                    if let id=q.seller {
-                        Divider()
-                        Button {draft.target=draft.target==id ? nil:id} label:{
-                            HStack(alignment:.top) {
-                                VStack(alignment:.leading,spacing:6) {
-                                    Text(q.shop).font(.headline)
-                                    Text(desk.money(q.total)+" · "+market.reputation(id)).font(.subheadline)
-                                    Text(q.reason ?? "").font(.footnote).foregroundStyle(match.warning==nil ? Color.secondary:Color.orange)
-                                }
-                                Spacer()
-                                Image(systemName:draft.target==id ? "checkmark.circle.fill":"circle").font(.title2).foregroundStyle(Color.hafi)
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(.plain).disabled(match.days==7)
-                    }
+                Text("Tap a listing to chat, or send your Ask to nearby sellers.").font(.footnote).foregroundStyle(
+                    .secondary)
+                ForEach(matches) { match in
+                    Divider()
+                    Button {
+                        focus = nil
+                        capture.cancel()
+                        enquiry = ChatService.enquire(&market, id: match.id)
+                        showChat = enquiry != nil
+                        if !showChat { market.desk.warning = "Listing unavailable. Try another seller." }
+                    } label: {
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(match.item.name).font(.headline)
+                                Text(match.quote.shop + " · " + market.reputation(match.seller)).font(.subheadline)
+                                Text(desk.money(match.quote.total) + " · " + match.distanceLabel)
+                                    .font(.subheadline.weight(.medium))
+                                Text(match.quote.reason ?? "").font(.footnote)
+                                    .foregroundStyle(match.warning == nil ? Color.secondary : Color.orange)
+                            }
+                            Spacer()
+                            Image(systemName: "message").foregroundStyle(Color.hafi)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("matchChat").accessibilityHint(
+                        "Chat with this seller")
                 }
             }.askCard()
         }
@@ -159,6 +169,7 @@ struct AskComposer:View {
             }.disabled(capture.listening)
             Text("Local demo · Responses are simulated").font(.caption).foregroundStyle(.secondary)
         }.padding(.horizontal,18).padding(.bottom,22)
+            .sheet(isPresented: $showChat) { ChatsView(market: $market, selected: enquiry) }
             .task(id: revision) { [revision] in await analyze(revision) }
             .onChange(of: draft.language) { _, _ in capture.stop() }
         .onDisappear {capture.cancel()}

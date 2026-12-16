@@ -201,7 +201,12 @@ extension Market {
 extension Market {
     // App preview fixtures use the same transitions as a real checkout.
     mutating func installOrderSamples(now:Double=OrderService.now) {
-        defer{installDurationSamples();installWalletSamples(now);installProfiles()}
+        defer {
+            installDurationSamples()
+            installWalletSamples(now)
+            installProfiles()
+            installDemoPins()
+        }
         guard seedVersion==5, members.first?.identity==Self.email else{return}
         let ids=[0]+members.indices.filter{members[$0].identity.isEmpty}
         guard ids.count>=13 else{return}
@@ -364,6 +369,28 @@ extension Market {
 }
 
 extension Market {
+    // Fictional demo coordinates. Only upgrade the former shared placeholder on seeded shops.
+    private mutating func installDemoPins() {
+        guard seedVersion == 9 else { return }
+        let pins = [
+            "Aline Niyonkuru": "-3.324,29.375", "Jean Ndayishimiye": "-3.341,29.381",
+            "Bella Irakoze": "-3.373,29.362", "Chantal Ntahombaye": "-3.322,29.371",
+            "Eric Manirakiza": "-3.345,29.360", "Diane Nizigiyimana": "-3.319,29.374",
+            "Garage Hakizimana": "-3.338,29.383", "Claude Nduwayo": "-3.350,29.365",
+            "Divine Uwimana": "-3.322,29.368", "Quincaillerie Mugisha": "-3.339,29.380",
+            "Odette Niyonzima": "-3.318,29.372", "Salon Keza": "-3.365,29.383",
+            "Auto Mugisha": "-3.382,29.370", "Bâtir Kinama": "-3.327,29.373",
+            "Isuku Services": "-3.349,29.364",
+        ]
+        for i in members.indices where members[i].identity.isEmpty {
+            guard let pin = pins[members[i].profile.name],
+                members[i].shops?[WalletService.primary]?["pin"] == "-3.382, 29.364"
+            else { continue }
+            members[i].shops?[WalletService.primary]?["pin"] = pin
+        }
+        seedVersion = 10
+    }
+
     private mutating func installProfiles(){
         guard seedVersion==8 else{return}
         let user=current

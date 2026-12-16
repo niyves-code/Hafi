@@ -73,6 +73,129 @@ precondition(m.report(4,today:end).total==0)
 m.shop.toggle(0)
 precondition(!m.shop.open(Days.day(2026,3,9)))
 print("Passed account separation, listing edits, schedule, invoice, tax and date boundaries.")
+do {
+    var m = Market(today: end)
+    m.installOrderSamples(now: Double(end * 86400))
+    m.trades = []
+    m.records = []
+    let key = WalletService.primary
+    let rice = Listing(id: "A", name: "Rice", price: 1000, rate: 1800, service: false)
+    for i in m.members.indices {
+        var item = rice
+        item.id = String(i)
+        m.members[i].profile.listings = i <= 2 ? [item] : []
+        m.members[i].profile.area = "Kinama"
+        m.members[i].profile.sampleCounts = nil
+        m.members[i].shops?[key]?["pin"] = i == 1 ? "0,0.01" : "0,0.02"
+    }
+    var draft = AskDraft(text: "2 bags of rice under 2360 BIF", address: "0,0")
+    AIService.suggest(&draft)
+    func nearby(_ model: Market) -> [Match] { model.matches(draft, today: end) }
+    let ranked = nearby(m)
+    precondition(ranked.map(\.seller) == [1, 2] && ranked[0].score > ranked[1].score)
+    precondition(ranked[0].quote.total == 2360 && abs(ranked[0].quote.km! - 1.112) < 0.002)
+    let browse = m.rankedSearch(draft.text, area: "0,0", today: end)
+    precondition(browse.map(\.id) == ranked.map(\.id) && browse.map(\.score) == ranked.map(\.score))
+    let expected = 40 * (1 - ranked[0].quote.km! / 5) + 35 * 0.7 + 25 + 5
+    precondition(abs(ranked[0].score - expected) < 0.001)
+    precondition(MatchingService.budgetFit(0, low: nil, high: 0) == 1)
+    precondition(MatchingService.budgetFit(1, low: nil, high: 0) == 0)
+    precondition(MatchingService.budgetFit(50, low: 100, high: 120) == 0.5)
+    precondition(MatchingService.budgetFit(120, low: 100, high: 120) == 1)
+    precondition(MatchingService.budgetFit(200, low: 100, high: 120)! < 1)
+    precondition(MatchingService.budgetFit(0, low: nil, high: nil) == nil)
+    var noBudget = draft
+    noBudget.low = ""
+    noBudget.high = ""
+    let neutral = m.matches(noBudget, today: end)
+    precondition(abs(neutral[0].score - ((expected - 25 - 5) * 100 / 75 + 5)) < 0.001)
+    var x = m
+    x.members[1].erased = true
+    x.me.blocked = [2]
+    precondition(nearby(x).isEmpty)
+    x = m
+    x.members[1].shops?[key]?["pin"] = "0,0.045"
+    precondition(nearby(x).map(\.seller) == [2])
+    x.members[1].shops?[key]?["pin"] = "0,0.0449"
+    precondition(nearby(x).count == 2)
+    x.members[1].shops?[key]?["pin"] = "invalid"
+    precondition(nearby(x).map(\.seller) == [2])
+    x = m
+    precondition(OrderService.change(&x, 1, "1", 1))
+    x.members[1].profile.listings[0].stock = 0
+    precondition(nearby(x).map(\.seller) == [2] && x.search("rice").map { $0.0 } == [2])
+    precondition(OrderService.checkout(x, seller: 1) == nil)
+    x.members[1].profile.listings[0].stock = 2
+    var held = Trade(buyer: 3, seller: 1, service: false, products: [BillLine(rice, quantity: 1)], listingIDs: ["1"])
+    held.placed = 1
+    x.trades = [held]
+    precondition(nearby(x).map(\.seller) == [2])
+    x = m
+    x.members[1].blocked = [0]
+    x.members[2].shops?[key]?.status = 1
+    precondition(nearby(x).isEmpty)
+    x = m
+    x.members[1].profile.listings[0].enabled = false
+    x.members[2].profile.listings[0].available = false
+    precondition(nearby(x).isEmpty)
+    x = m
+    x.members[1].profile.area = "Kinama East"
+    let area = x.rankedSearch("rice", area: "Kinama", today: end)
+    precondition(area.count == 1 && area[0].seller == 2 && area[0].quote.km == nil)
+    precondition(area[0].distanceLabel.contains("Approx") && !area[0].distanceLabel.contains("km"))
+    precondition(x.rankedSearch("rice", area: "", today: end).isEmpty)
+    x = m
+    x.members[1].shops?[key]?["pin"] = "0,0.02"
+    x.members[1].profile.sampleCounts = [0, 0, 0, 0, 1]
+    x.members[2].profile.sampleCounts = [0, 0, 0, 40, 160]
+    precondition(nearby(x).first?.seller == 2)
+    x = m
+    for i in 0..<5 {
+        var sale = held
+        sale.id = "sale-\(i)"
+        sale.products.append(BillLine(rice, quantity: 2))
+        sale.listingIDs.append("other")
+        sale.walletShop = i == 0 ? "annex" : nil
+        sale.stage = .completed
+        sale.completed = 1
+        x.trades.append(sale)
+        x.records.append(
+            Record(
+                id: sale.id, buyer: 3, seller: 1, provider: "Test", area: "Kinama", item: "Rice", date: end,
+                amount: 3000, tax: 540, issued: true))
+        precondition(MatchingService.completedSales(x, seller: 1) == i + 1)
+        let score = nearby(x).first { $0.seller == 1 }!.score
+        precondition(abs(score - ranked[0].score + (i == 4 ? 5 : 0)) < 0.001)
+    }
+    x.trades[0].stage = .refunded
+    precondition(MatchingService.completedSales(x, seller: 1) == 4)
+    x = m
+    x.members[1].branches = [WalletService.Shop(id: "other", name: "Branch")]
+    var branch = ShopService.get(x, 1)
+    branch["name"] = "Branch"
+    x.members[1].shops?["other"] = branch
+    var extra = rice
+    extra.walletShop = "other"
+    x.members[1].profile.listings.append(extra)
+    let both = nearby(x)
+    precondition(both.count == 3 && Set(both.map(\.id)).count == 3)
+    x.members[1].profile.listings.reverse()
+    precondition(nearby(x).map(\.id) == both.map(\.id))
+    x.desk.draft = draft
+    let branchID = both.first { $0.item.id == extra.id }!.id
+    let thread = ChatService.enquire(&x, id: branchID)!
+    precondition(ChatService.enquire(&x, id: branchID) == thread)
+    let room = ChatService.room(x, thread)!
+    precondition(room.name == "Branch" && room.quote.listingID == extra.id && room.messages.isEmpty)
+    precondition(
+        room.quote.total == 0 && x.trades.isEmpty && x.desk.orders.filter { $0.targetShop == "other" }.count == 1)
+    x.current = 1
+    precondition(!ChatService.room(x, thread)!.subtitle.contains("0,0"))
+    x.current = 0
+    x.members[1].profile.listings[0].stock = 0
+    precondition(ChatService.enquire(&x, id: branchID) == nil)
+    print("Nearby search, stock, scoring, sales boundary, branch chat, privacy and stale checkout passed.")
+}
 var data=Market(today:end)
 let initial=data
 data.installSeeds(today:end)
@@ -107,11 +230,16 @@ precondition(ask.category=="Electrical")
 ask=AskDraft(text:"Fix 2 sockets in Kinama today")
 AIService.suggest(&ask)
 precondition(ask.count==2)
+// Exercise two providers in the same neighbourhood, including a next-day opening.
+data.members[2].profile.area = "Kinama"
+data.members[4].profile.sampleCounts = [0, 0, 0, 0, 500]
+ask.edit("Urgency")
+ask.urgency = 3
 let weekend=data.matches(ask,today:Days.day(2026,3,15))
 precondition(weekend.first?.quote.shop.contains("Chantal")==true)
 precondition(weekend.last?.quote.reason?.contains("Off today")==true)
 precondition(weekend.last?.quote.reason?.contains("rated 5/5")==true)
-for (query,flag) in [("transport","cancelled"),("mechanic","rated 2/5")]{
+for (query, flag) in [("transport in Ngagara", "cancelled"), ("mechanic in Kamenge", "rated 2/5")] {
     var d=AskDraft(text:query);AIService.suggest(&d)
     precondition(data.matches(d).contains{$0.quote.reason?.contains(flag)==true})
 }
@@ -129,7 +257,8 @@ precondition(data.desk.orders.isEmpty && data.purchases.isEmpty && data.insight(
 precondition(!data.matches(ask).contains{$0.quote.reason?.contains("rated")==true})
 print("Seed migration, four languages, edits, matching, photo mock, chat, history privacy, reports and cancellations passed.")
 for (text,price) in [("ibiharage",3900),("rice",4600),("saruji",56640),("airtime",1000),("forfait",2000)] {
-    var d=AskDraft(text:text);AIService.suggest(&d)
+    var d = AskDraft(text: text, address: text == "saruji" ? "Kamenge" : "Kinama")
+    AIService.suggest(&d)
     let results=initial.matches(d,today:end)
     precondition(results.count==1 && results.first?.quote.total==price)
 }
@@ -429,11 +558,11 @@ var rentalMarket=Market()
 rentalMarket.installOrderSamples()
 let rentals=rentalMarket.search("equipment rental")
 let (toolShop,tools)=rentals.first!
-let car=rentalMarket.search("Car rental").first{$0.1.name=="Car rental"}!
+let car = rentalMarket.search("Car rental", area: "Rohero").first { $0.1.name == "Car rental" }!
 precondition(car.1.priceLabel()=="From 59 000 FBu / day")
 precondition(rentalMarket.search("equipment",filter:RateFilter(type:2,low:"88000",high:"89000")).count==1)
 precondition(rentalMarket.search("equipment",filter:RateFilter(type:3,low:"88000",high:"89000")).isEmpty)
-precondition(rentalMarket.search("cleaner",filter:RateFilter(type:5)).count==1)
+precondition(rentalMarket.search("cleaner", area: "Ngagara", filter: RateFilter(type: 5)).count == 1)
 var testListing=tools
 testListing.rates?[0].enabled=false
 precondition(testListing.cheapest()?.days==3)
@@ -551,10 +680,20 @@ do {
     precondition(AIService.redacted("Rice -3.3810, 29.3612") == "Rice")
     print("Ask understanding, privacy, late responses, budget, languages and photos passed.")
 }
-var rentalAsk = AskDraft(text: "Car rental for 3 days in Kinama")
+var rentalAsk = AskDraft(text: "Car rental for 3 days in Rohero")
 AIService.suggest(&rentalAsk)
 let offer=rentalMarket.matches(rentalAsk).first!.quote
 precondition(offer.duration?.unit == .day && offer.periods==3 && offer.total==177000)
+do {
+    var calendar = rentalMarket
+    let seller = calendar.matches(rentalAsk, today: end)[0].seller
+    let weekly = RateFilter(type: 3)
+    let results = calendar.rankedSearch("Car rental", area: "Rohero", today: end, filter: weekly)
+    precondition(results.first?.quote.duration?.unit == .week)
+    calendar.members[seller].profile.days = [Days.weekday(end)]
+    precondition(calendar.matches(rentalAsk, today: end).isEmpty)
+    precondition(calendar.rankedSearch("Car rental", area: "Rohero", today: end, filter: weekly).isEmpty)
+}
 rentalMarket.submit(rentalAsk)
 precondition(InvoiceService.accepted(&rentalMarket,order:0,quote:0))
 precondition(rentalMarket.trades[0].units==3 && rentalMarket.trades[0].total==offer.total)

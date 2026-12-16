@@ -289,7 +289,7 @@ final class NavigationTests: XCTestCase {
         capture("AskHome")
         input.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:4))
-        input.typeText("Fix 2 sockets in Kinama today under 50 000 FBu")
+        input.typeText("Fix 2 sockets in Kinama under 50 000 FBu")
         let maximum = app.textFields["askMaximum"]
         XCTAssertTrue(
             XCTWaiter.wait(
@@ -303,6 +303,14 @@ final class NavigationTests: XCTestCase {
             if app.buttons["Send Ask"].isHittable {break}
             app.swipeUp()
         }
+        let suggestion = app.buttons["matchChat"].firstMatch
+        reach(suggestion, in: app)
+        suggestion.tap()
+        XCTAssertTrue(app.textFields["Message"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["No messages yet. Send a message below."].exists)
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        reach(app.buttons["Send Ask"], in: app)
         capture("Suggestions")
         app.buttons["Send Ask"].tap()
         let chat=app.buttons["Chat"].firstMatch

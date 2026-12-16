@@ -162,6 +162,18 @@ import Foundation
             precondition(single.selected?.budgetHigh == 15000 && single.selected?.unit == "bag")
             state = askStart
         }
+        let matchView = try step("interpret", 0, ["askText": "Rice in Kinama"])
+        let matchRow = (matchView["blocks"] as! [[String: Any]]).first {
+            ($0["action"] as? String)?.hasPrefix("matchChat.") == true
+        }!
+        let action = matchRow["action"] as! String
+        let enquiry = try step(action)
+        precondition(enquiry["route"] as? String == "chat")
+        let backToAsk = try desk(step("back"))
+        precondition(backToAsk.page == "ask" && backToAsk.draft.text == "Rice in Kinama")
+        let reopenedEnquiry = try desk(step(action))
+        precondition(reopenedEnquiry.orders.count == backToAsk.orders.count)
+        state = askStart
         let unclear = try desk(step("attached", 0, ["result": "test.jpg"]))
         precondition(!unclear.draft.question.isEmpty)
         state = askStart
@@ -169,14 +181,15 @@ import Foundation
         let photoOnly = try desk(step("submit", 0, ["address": "Kinama"]))
         precondition(photoOnly.selected?.itemKey == "rice" && photoOnly.page == "offers")
         state = askStart
-        let voice=try desk(step("dictated",0,["result":"Nahitaji fundi wa umeme leo"]))
-        precondition(voice.draft.category=="Electrical" && voice.draft.urgency==1)
+        let voice = try desk(step("dictated", 0, ["result": "Nahitaji fundi wa umeme wiki hii"]))
+        precondition(voice.draft.category == "Electrical" && voice.draft.urgency == 2)
         try step("located",0,["result":"Kinama"])
         for i in 0...5 {try step("attached",0,["result":"test\(i).jpg","red":"200","green":"200","blue":"200"])}
         let photos = try desk(step("interpret"))
         precondition(photos.draft.photos.count==5)
-        let removed=try desk(step("removePhoto",0,["address":"Home","qty":"3","low":"2000","high":"90000"]))
-        precondition(removed.draft.photos.count==4 && removed.draft.address=="Home")
+        let removed = try desk(
+            step("removePhoto", 0, ["address": "Kinama · Home", "qty": "3", "low": "2000", "high": "90000"]))
+        precondition(removed.draft.photos.count == 4 && removed.draft.address == "Kinama · Home")
         let sent=try desk(step("submit"))
         precondition(sent.selected?.status=="Has responses" && sent.selected?.amount==3 && sent.selected?.photos?.count==4)
         try step("chat",0)

@@ -18,6 +18,7 @@ struct Request: Codable, Equatable {
     let part: String, amount: Int, area: String, due: Int
     var quotes: [Quote] = []
     var orderOnly:Bool?
+    var enquiryKey: String?
     var chosen: Int?
     var collected: Bool?
     var key:String?,posted:Double?,distance:Double?,direct:Int?
