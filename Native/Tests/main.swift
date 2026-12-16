@@ -472,3 +472,100 @@ rentalMarket.submit(rentalAsk)
 precondition(InvoiceService.accepted(&rentalMarket,order:0,quote:0))
 precondition(rentalMarket.trades[0].units==3 && rentalMarket.trades[0].total==offer.total)
 print("Duration pricing passed for minimums, filters, calendar boundaries, collisions, VAT, invoice, reports and Ask.")
+
+// Wallet integration exercises the real order transitions, including refunds after release.
+do {
+    typealias W=WalletService
+    var shop=Market()
+    shop.installOrderSamples()
+    let branch=W.shops(shop)[1].id,main=W.primary
+    let initial=W.balance(shop),primary=W.balance(shop,shop:main),second=W.balance(shop,shop:branch)
+    precondition(initial.net==primary.net+second.net && initial.available==primary.available+second.available)
+    precondition(initial.held>0 && primary.owed>=W.warningAt && primary.owed<=OrderConfig.cashDebtLimit)
+    precondition(second.owed==0 && second.available>0 && primary.net>OrderConfig.minimumWithdrawal)
+    let log=W.history(shop)
+    for kind:W.Kind in [.cash,.release,.commission,.settlement,.netting,.payout,.reversal] {
+        precondition(log.contains{$0.kind==kind})
+    }
+    precondition(log.reduce(0){$0+$1.change}==initial.net)
+    precondition(NotificationService.inbox(shop).contains{$0.message.contains("Cash commission")})
+    let last=W.statement(shop,shop:nil,month:Days.start(Days.today,-1))
+    let thisMonth=W.statement(shop,shop:nil,month:Days.today)
+    precondition(last.owed==thisMonth.opening && thisMonth.owed==initial.owed)
+    precondition(last.settled>0 && !last.charges.isEmpty)
+    let restoredData=try JSONEncoder().encode(shop)
+    var copy=try JSONDecoder().decode(Market.self,from:restoredData)
+    copy.installOrderSamples()
+    precondition(W.history(copy)==log)
+    let phone=BillingParty(shop.me).phone
+    precondition(W.transfer(&copy,shop:nil,action:.withdraw,network:.card,phone:phone,expected:initial.net) != nil)
+    precondition(W.transfer(&copy,shop:nil,action:.withdraw,network:.eco,phone:phone,expected:initial.net)==nil)
+    precondition(W.balance(copy).net==0)
+    precondition(W.transfer(&copy,shop:nil,action:.withdraw,network:.eco,phone:phone,expected:initial.net) != nil)
+    precondition(W.transfer(&copy,shop:main,action:.settle,network:.lumi,phone:phone,expected:primary.owed)==nil)
+    precondition(W.balance(copy).owed==0 && W.balance(copy,shop:branch).owed==0)
+    precondition(W.history(copy).prefix(log.count).elementsEqual(log))
+    let cash=shop.trades.first{$0.seller==0 && $0.stage == .ready}!
+    let before=W.balance(shop)
+    precondition(OrderService.act(&shop,cash.id,"cash"))
+    let received=shop.trades.first{$0.id==cash.id}!
+    precondition(W.balance(shop).owed==before.owed+W.amount(received))
+    precondition(!OrderService.act(&shop,cash.id,"cash"))
+    precondition(shop.documents.first{$0.id==received.bill}?.total==cash.total)
+    let buyer=cash.buyer
+    shop.current=buyer
+    precondition(W.split(shop,received).isEmpty && !W.history(shop).contains{$0.order==cash.id})
+    precondition(OrderService.act(&shop,cash.id,"dispute",reason:"Check delivery"))
+    shop.current=0
+    precondition(W.balance(shop)==before && W.split(shop,shop.trades.first{$0.id==cash.id}!).last?.1==0)
+    var digital=shop.trades.first{$0.seller==0 && $0.waiting && $0.payment.method != .cash}!
+    var incoming=digital
+    incoming.payment.method = .cash
+    incoming.bill=nil;incoming.payment.state = .pending
+    incoming.id=UUID().uuidString
+    shop.trades.append(incoming)
+    var large=received
+    large.id=UUID().uuidString
+    large.products=BillLine.agreed("Example",1,OrderConfig.cashDebtLimit*5,0,nil)
+    W.record(&shop,large,OrderService.now)
+    precondition(W.balance(shop,shop:main).owed>OrderConfig.cashDebtLimit)
+    precondition(!OrderService.act(&shop,incoming.id,"accept"))
+    precondition(OrderService.act(&shop,digital.id,"accept"))
+    for _ in 0..<3 {precondition(OrderService.act(&shop,digital.id,"advance"))}
+    let debt=W.balance(shop,shop:main).owed
+    let available=W.balance(shop,shop:main).available
+    shop.current=digital.buyer
+    precondition(OrderService.act(&shop,digital.id,"confirm"))
+    shop.current=0
+    digital=shop.trades.first{$0.id==digital.id}!
+    let offset=min(digital.total-W.amount(digital),debt)
+    let netted=W.balance(shop,shop:main)
+    precondition(netted.owed==debt-offset && netted.available==available+digital.total-W.amount(digital)-offset)
+    precondition(W.split(shop,digital).last?.1==digital.total-W.amount(digital)-offset)
+    let count=W.history(shop).count
+    W.record(&shop,digital,OrderService.now)
+    precondition(W.history(shop).count==count)
+    shop.current=digital.buyer
+    precondition(OrderService.act(&shop,digital.id,"return",reason:"Incorrect order"))
+    shop.current=0
+    precondition(OrderService.act(&shop,digital.id,"approve"))
+    precondition(W.balance(shop,shop:main).available==available && W.balance(shop,shop:main).owed==debt)
+    precondition(W.history(shop).filter{$0.order==digital.id && $0.kind == .reversal}.count==1)
+    precondition(W.transfer(&shop,shop:main,action:.settle,network:.eco,phone:phone,expected:debt)==nil)
+    precondition(OrderService.act(&shop,incoming.id,"accept"))
+    W.reverse(&shop,large,OrderService.now)
+    precondition(W.balance(shop,shop:main).available==available+W.amount(large))
+    var rounded=large
+    rounded.payment.commissionRate=500
+    rounded.products=BillLine.agreed("Example",1,10,0,nil)
+    precondition(W.amount(rounded)==1)
+    for period in Days.filters.indices {
+        let sales=W.sales(shop,range:Days.period(period,until:Days.today))
+        precondition(sales.gross==sales.cash+sales.digital && sales.net==sales.gross-sales.commission)
+    }
+    let released=expired.trades.first{$0.id==serviceOrder.id}!
+    var auto=expired
+    auto.current=released.seller
+    precondition(W.history(auto).contains{$0.order==released.id && $0.kind == .commission && $0.charge==W.amount(released)})
+    print("Wallet passed settlement, payout, posting, rounding, netting, links, reversals, aging, privacy and cash limit tests.")
+}

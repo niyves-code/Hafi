@@ -201,7 +201,7 @@ extension Market {
 extension Market {
     // App preview fixtures use the same transitions as a real checkout.
     mutating func installOrderSamples(now:Double=OrderService.now) {
-        defer{installDurationSamples()}
+        defer{installDurationSamples();installWalletSamples(now)}
         guard seedVersion==5, members.first?.identity==Self.email else{return}
         let ids=[0]+members.indices.filter{members[$0].identity.isEmpty}
         guard ids.count>=13 else{return}
@@ -304,5 +304,61 @@ extension Market {
             ServiceRate(unit:.month,price:180000,tax:vat,note:"Supplies included"),
             ServiceRate(unit:.year,price:1920000,tax:vat)])
         seedVersion=7
+    }
+}
+
+extension Market {
+    // Historical demo transactions use the same posting, invoicing and payout
+    // rules as new sales. Existing stores get the fixtures only once.
+    private mutating func installWalletSamples(_ now:Double){
+        guard seedVersion==7,members.first?.identity==Self.email,
+              let buyer=members.indices.first(where:{$0 != 0 && members[$0].identity.isEmpty}) else{return}
+        WalletService.migrate(&self)
+        let old=current
+        current=0
+        defer{current=old;seedVersion=8}
+        let branch=WalletService.Shop(id:"gihosha",name:"Atelier Gihosha")
+        me.branches=[branch]
+        if let i=shop.listings.firstIndex(where:{$0.name=="Socket installation"}) {
+            shop.listings[i].walletShop=branch.id
+        }
+        let prior=Double(Days.start(OrderService.day(now),-1)*86400)
+        let phone=BillingParty(me).phone
+        func sample(_ m:inout Market,_ code:String,_ title:String,_ total:Int,_ tender:Tender,
+                    _ time:Double,primary:Bool=false,refund:Bool=false){
+            let tax=TaxConfig.includedTax(total,TaxConfig.defaultVAT)
+            let lines=BillLine.agreed(title,1,total-tax,tax,nil)
+            var o=Trade(buyer:buyer,seller:0,service:false,products:lines,listingIDs:[])
+            o.sample=true;o.number="HF-"+code;o.walletShop=primary ? nil:branch.id
+            o.category=AIService.category(title);o.pickup=primary ? "Kinama":"Gihosha"
+            o.payment.method=tender;o.payment.commissionRate=WalletService.rate(o)
+            o.placed=time-600;o.accepted=time-480;o.delivered=time-60;o.completed=time
+            o.stage = .completed;o.payment.state=tender == .cash ? .received:.released
+            o.events=[OrderEvent(stage:.placed,time:time-600,title:"Placed"),
+                      OrderEvent(stage:.accepted,time:time-480,title:"Accepted"),
+                      OrderEvent(stage:.paid,time:time-120,title:"Paid"),
+                      OrderEvent(stage:.delivered,time:time-60,title:"Delivered"),
+                      OrderEvent(stage:.completed,time:time,title:"Completed")]
+            o.bill=InvoiceService.paidOrder(&m,o,day:OrderService.day(time))
+            OrderService.link(&m,o)
+            WalletService.record(&m,o,time)
+            if refund {
+                WalletService.reverse(&m,o,time+120)
+                o.stage = .refunded;PaymentService.reverse(&o)
+                o.events.append(OrderEvent(stage:.refunded,time:time+120,title:"Refunded"))
+                if let bill=o.bill {o.credit=InvoiceService.credit(&m,bill,today:OrderService.day(time+120))}
+            }
+            m.trades.append(o)
+        }
+        sample(&self,"GH-101","Copper fittings",40000,.cash,prior+3600)
+        _=WalletService.transfer(&self,shop:branch.id,action:.settle,network:.lumi,phone:phone,
+            expected:WalletService.balance(self,shop:branch.id).owed,time:prior+7200)
+        sample(&self,"GH-102","Extension cable",30000,.cash,prior+86400)
+        sample(&self,"GH-103","Water pump",120000,.card,prior+172800)
+        _=WalletService.transfer(&self,shop:branch.id,action:.withdraw,network:.eco,phone:phone,
+            expected:WalletService.balance(self,shop:branch.id).net,time:prior+180000)
+        sample(&self,"GH-104","Tap set",35000,.lumi,prior+250000,refund:true)
+        sample(&self,"GH-105","Solar lamp kit",85000,.eco,now-2400)
+        sample(&self,"KN-201","Bathroom fittings",170000,.cash,now-1,primary:true)
     }
 }
