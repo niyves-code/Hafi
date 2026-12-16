@@ -38,6 +38,7 @@ struct HafiView: View {
     @Binding var desk:Desk
     let logout: () -> Void
     @State private var buyer = false
+    @State private var orderRoute:OrderRoute?
     @State private var chatting=false
     @State private var chatID:String?
     @State private var nearby=false
@@ -58,7 +59,9 @@ struct HafiView: View {
         editing = false
         copied = false
         if action=="pick" {
-            InvoiceService.accepted(&market,order:desk.current,quote:i)
+            guard let r=desk.selected,r.quotes.indices.contains(i) else{return}
+            let ok=r.quotes[i].thread.map{ChatService.accept(&market,$0)} ?? InvoiceService.accepted(&market,order:desk.current,quote:i)
+            if ok,let order=market.trades.first(where:{$0.ask==r.key}){orderRoute=OrderRoute(market,order)}
             return
         }
         if (action=="undo" || action=="close") && !InvoiceService.withdraw(&market){return}
@@ -98,6 +101,7 @@ struct HafiView: View {
                 .tabItem { Label(desk.tabs[3],systemImage:"ellipsis") }.tag(3)
         }
         .tint(.hafi)
+        .sheet(item:$orderRoute){route in OrderSheet(market:$market,flow:route.flow)}
         .sheet(item:$responding){card in RespondView(market:$market,card:card)}
         .sheet(isPresented:$chatting){ChatsView(market:$market,selected:chatID)}
         .sheet(isPresented:$help) { helpSheet }
@@ -159,6 +163,7 @@ struct HafiView: View {
     private func inbox(shop:Bool) -> some View {
         let ids = desk.orders.indices.filter { index in
             let r = desk.orders[index]
+            if r.orderOnly==true {return false}
             return shop ? r.acceptsQuote : search.isEmpty || (r.label+" "+r.area).localizedCaseInsensitiveContains(search)
         }
         return List {
@@ -235,7 +240,7 @@ struct HafiView: View {
                                 if q.seller != nil {Button("Chat",systemImage:"bubble.left"){chatID=ChatService.open(&market,i);chatting=chatID != nil}}
                                 Spacer()
                                 if r.pending {Button("Accept",systemImage:"checkmark"){
-                                    if let id=q.thread {ChatService.accept(&market,id)}else{send("pick",i)}
+                                    send("pick",i)
                                 }.disabled(q.seller.map{ChatService.blocked(market,$0)} ?? false)}
                             }.buttonStyle(.borderless)
                         }
@@ -247,6 +252,8 @@ struct HafiView: View {
                             Label(copied ? t("Copié","Copied"):t("Copier le message","Copy French message"),systemImage:copied ? "checkmark":"doc.on.doc")
                         }
                     }
+                } else if let order=market.trades.first(where:{$0.ask != nil && $0.ask==r.key}) {
+                    Button(order.placed==nil && !order.closed ? "Continue checkout":"View order"){orderRoute=OrderRoute(market,order)}
                 } else if r.collected==nil {
                     actionRow(t("Terminer","Mark completed"),icon:"checkmark",action:"collect")
                     Section { if InvoiceService.canReopen(market,r){Button(t("Revoir les offres","Review quotes")){send("undo")}}else{Text("Document issued · Contact the seller for corrections.")} } footer:{

@@ -4,10 +4,11 @@ import CommonCrypto
 struct AccountRoot: View {
     static let testing = ProcessInfo.processInfo.arguments.contains("-HafiUITest")
     @State private var market: Market = {
-        if AccountRoot.testing { return Market() }
+        if AccountRoot.testing { var data=Market();data.installOrderSamples();return data }
         let defaults=UserDefaults.standard
-        if let data=defaults.data(forKey:"market.v1"),var value=try? JSONDecoder().decode(Market.self,from:data){value.installSeeds();return value}
-        return Market(old:defaults.data(forKey:"desk").flatMap{try? JSONDecoder().decode(Desk.self,from:$0)})
+        if let data=defaults.data(forKey:"market.v1"),var value=try? JSONDecoder().decode(Market.self,from:data){value.installSeeds();value.installOrderSamples();return value}
+        var market=Market(old:defaults.data(forKey:"desk").flatMap{try? JSONDecoder().decode(Desk.self,from:$0)})
+        market.installOrderSamples();return market
     }()
     @State private var pendingLink:String?
     @State private var verifying=false
@@ -49,7 +50,17 @@ struct AccountRoot: View {
                 }.toolbar{Button("Done"){verifying=false}}
             }
         }
-        .onChange(of:market) { _,value in
+        .task {
+            while !Task.isCancelled {
+                OrderService.reconcile(&market)
+                do{try await Task.sleep(for:.seconds(20))}catch{return}
+            }
+        }
+        .onChange(of:market) { previous,value in
+            if signedIn && previous.current==value.current && value.orderNotices.count>previous.orderNotices.count {
+                let fresh=value.orderNotices.prefix(value.orderNotices.count-previous.orderNotices.count)
+                if value.me.notifications {DeviceAlerts.send(fresh.filter{$0.user==value.current})}
+            }
             if !Self.testing,let data=try? JSONEncoder().encode(value){UserDefaults.standard.set(data,forKey:"market.v1")}
         }
     }

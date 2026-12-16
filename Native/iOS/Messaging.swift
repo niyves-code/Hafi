@@ -103,6 +103,7 @@ struct RoomView:View {
     @State private var price=""
     @State private var pictures=[Attachment]()
     @State private var attaching=false
+    @State private var orderRoute:OrderRoute?
     @State private var problem=""
     @StateObject private var capture=AskCapture()
     @StateObject private var voice=VoiceNote()
@@ -129,6 +130,7 @@ struct RoomView:View {
                     } label:{Image(systemName:"ellipsis.circle")}
                 }
             }
+            .sheet(item:$orderRoute){route in OrderSheet(market:$market,flow:route.flow)}
             .onAppear {ChatService.markRead(&market,id)}
             .onDisappear {capture.cancel();voice.cancel()}
         }
@@ -141,7 +143,11 @@ struct RoomView:View {
                 Text(market.desk.money(room.quote.total)).font(.headline).foregroundStyle(Color.hafi)
                 Spacer()
                 if room.buying && room.pending && !room.blocked {
-                    Button("Accept offer"){ChatService.accept(&market,id)}.buttonStyle(.borderedProminent)
+                    Button("Accept offer"){
+                        if ChatService.accept(&market,id),let order=market.trades.first(where:{$0.thread==id}){orderRoute=OrderRoute(market,order)}
+                    }.buttonStyle(.borderedProminent)
+                } else if let order=market.trades.first(where:{$0.thread==id && ($0.placed != nil || $0.buyer==market.current)}) {
+                    Button("View order"){orderRoute=OrderRoute(market,order)}
                 }
             }
             if !room.buying && room.pending && !room.blocked {

@@ -85,7 +85,7 @@ struct ShopHome:View {
         .toolbar {
             if !buyer {ToolbarItem(placement:.topBarTrailing){Button {editor=Listing()} label:{Label("Add listing",systemImage:"plus")}}}
         }
-        .sheet(item:$editor){ item in ListingEditor(listing:item,provider:market.shop,onSave:{market.save($0)}) }
+        .sheet(item:$editor){ item in ListingEditor(listing:item,provider:market.shop,onSave:{guard market.canSave($0) else{return false};market.save($0);return true}) }
         .sheet(item:$viewing){ item in
             if let pair=market.visible.first(where:{$0.1.id==item.id}){
                 NavigationStack {ListingDetail(market:$market,item:item,seller:pair.0)}
@@ -102,6 +102,9 @@ struct ShopHome:View {
             }
             DisclosureGroup("Working calendar"){WorkCalendar(provider:market.shop)}
             NavigationLink {ShopReviews(market:$market,seller:market.current)} label:{Label("Shop reviews",systemImage:"star")}
+            OrderLink(market:$market,title:"Order management",icon:"shippingbox",route:"seller")
+            OrderLink(market:$market,title:"Delivery jobs",icon:"bicycle",route:"rider")
+            OrderLink(market:$market,title:"Delivery settings",icon:"truck.box",route:"fees")
             NavigationLink {InvoicesView(market:$market,sales:true)} label:{Label("Invoices",systemImage:"doc.text")}
             NavigationLink { Reports(market:$market,sales:true) } label:{Label("Sales & taxes",systemImage:"chart.bar")}
         }
@@ -119,7 +122,7 @@ struct ShopHome:View {
                     Menu {
                         Button("Edit",systemImage:"pencil"){editor=item}
                         Button(item.enabled ? "Disable":"Enable",systemImage:item.enabled ? "eye.slash":"eye"){ var updated=item;updated.enabled.toggle();market.save(updated) }
-                        Button("Remove",systemImage:"trash",role:.destructive){removing=item}
+                        Button("Remove",systemImage:"trash",role:.destructive){removing=item}.disabled(market.inUse(item.id))
                     } label:{Image(systemName:"ellipsis.circle").font(.title2).frame(width:36,height:44)}.accessibilityLabel("Manage "+item.name)
                 }.padding(.vertical,4)
             }
@@ -132,6 +135,8 @@ struct ShopHome:View {
                 Text("Total spent · All time").font(.subheadline).foregroundStyle(.secondary)
                 Text(bif(market.purchases.reduce(0){$0+$1.total})).font(.title.bold()).foregroundStyle(Color.hafi)
             }
+            OrderLink(market:$market,title:"My Orders",icon:"shippingbox",route:"buyer")
+            OrderLink(market:$market,title:"Cart",icon:"cart",route:"cart")
             NavigationLink {InvoicesView(market:$market,sales:false)} label:{Label("Invoices",systemImage:"doc.text")}
             NavigationLink {PurchaseHistory(market:$market)} label:{Label("History & invoices",systemImage:"doc.text")}
             NavigationLink {Reports(market:$market)} label:{Label("Reports",systemImage:"chart.bar")}
@@ -161,10 +166,11 @@ struct ListingEditor:View {
     @Environment(\.dismiss) private var dismiss
     @State var listing:Listing
     let provider:Provider
-    let onSave:(Listing)->Void
+    let onSave:(Listing)->Bool
     @State private var price=""
     @State private var rate=""
     @State private var discount=""
+    @State private var inventory=""
     @State private var invalid=false
     var body:some View {
         NavigationStack {
@@ -192,19 +198,24 @@ struct ListingEditor:View {
                     }
                 } header:{Text("Pricing")} footer:{Text("Enter the price before tax and a rate from 0 to 100%.")}
                 Section {
+                    if !listing.service {TextField("Units in stock",text:$inventory).keyboardType(.numberPad)}
                     Toggle("Available",isOn:$listing.available)
                     Toggle("Listing enabled",isOn:$listing.enabled)
                 } footer:{Text("Disabled listings are hidden. Unavailable items remain visible.")}
                 DisclosureGroup("Working calendar"){WorkCalendar(provider:provider)}
-            }.alert("Check this listing",isPresented:$invalid){Button("OK",role:.cancel){}} message:{Text("Complete all fields and check your price and tax rate.")}
+            }.alert("Check this listing",isPresented:$invalid){Button("OK",role:.cancel){}} message:{Text("Check required fields, pricing and stock. Keep the listing type and reserved units for open orders.")}
             .navigationTitle("Listing").navigationBarTitleDisplayMode(.inline)
-            .onAppear{price=String(listing.price);discount=String(listing.discount ?? 0);rate=listing.name.isEmpty && provider.billing.qualified ? String(Double(TaxConfig.defaultVAT)/100):listing.percent}
+            .onAppear{inventory=String(listing.remaining);price=String(listing.price);discount=String(listing.discount ?? 0);rate=listing.name.isEmpty && provider.billing.qualified ? String(Double(TaxConfig.defaultVAT)/100):listing.percent}
             .toolbar {
                 ToolbarItem(placement:.cancellationAction){Button("Cancel"){dismiss()}}
                 ToolbarItem(placement:.confirmationAction){Button("Save"){
                     listing.discount=discount.isEmpty ? 0:(Int(discount) ?? -1)
+                    if !listing.service {
+                        guard let count=Int(inventory),(0...999999999).contains(count) else{invalid=true;return}
+                        listing.stock=count
+                    }
                     listing.price=Int(price) ?? -1; listing.rate=Listing.parseRate(rate) ?? -1
-                    if listing.valid {onSave(listing);dismiss()}else{invalid=true}
+                    if listing.valid && onSave(listing) {dismiss()}else{invalid=true}
                 }}
             }
         }
@@ -215,7 +226,7 @@ struct ListingDetail:View {
     let item:Listing
     let seller:Int
     @Environment(\.dismiss) private var dismiss
-    @State private var confirm=false
+    @State private var orderRoute:OrderRoute?
     var body:some View {
         let shop=market.members[seller].profile
         List {
@@ -240,14 +251,17 @@ struct ListingDetail:View {
             }
         }.navigationTitle(item.kind).navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge:.bottom) {
-            if seller==market.current {Text("Your listing · Edit in Shop owner").padding()} else {PrimaryAction(title:item.available && !shop.days.isEmpty ? "Simulate purchase":"Unavailable",icon:"bag"){confirm=true}
-                .disabled(!item.available || shop.days.isEmpty).padding(.horizontal,20).padding(.vertical,8)
-                .background(.regularMaterial)}
+            let available=item.available && (item.service ? !shop.days.isEmpty:item.remaining>0)
+            if seller==market.current {Text("Your listing · Edit in Shop owner").padding()} else {
+                PrimaryAction(title:available ? (item.service ? "Book a slot":"Add to cart"):"Unavailable",icon:item.service ? "calendar":"cart"){
+                    var flow=OrderFlow()
+                    flow.product(&market,seller,item)
+                    orderRoute=OrderRoute(flow)
+                }.disabled(!available).padding(.horizontal,20).padding(.vertical,8).background(.regularMaterial)
+            }
         }
         .toolbar{ToolbarItem(placement:.cancellationAction){Button("Done"){dismiss()}}}
-        .confirmationDialog("Record a demo purchase for "+bif(item.total)+"? No money will move.",isPresented:$confirm,titleVisibility:.visible){
-            Button("Record purchase"){market.log(seller:seller,item:item,date:Days.today);dismiss()}
-        }
+        .sheet(item:$orderRoute){route in OrderSheet(market:$market,flow:route.flow)}
     }
 }
 
@@ -257,9 +271,15 @@ struct Alerts:View {
         List {
             Toggle("In-app notifications",isOn:$market.me.notifications)
             if market.me.notifications {
+                Button("Enable device notifications"){DeviceAlerts.enable()}
+                Section("Order updates"){
+                    ForEach(NotificationService.inbox(market)){n in
+                        VStack(alignment:.leading){Text(n.message);Text(n.detail).font(.caption).foregroundStyle(.secondary)}
+                    }
+                }
                 Section("Activity") {
                     if market.purchases.isEmpty && market.desk.orders.isEmpty {Text("No activity yet.")}
-                    ForEach(market.desk.orders.indices,id:\.self){i in
+                    ForEach(market.desk.orders.indices.filter{market.desk.orders[$0].orderOnly != true},id:\.self){i in
                         let r=market.desk.orders[i]
                         Label(r.label+" · \(r.quotes.count) quotes",systemImage:"bubble.left")
                     }

@@ -295,7 +295,8 @@ struct DocumentView:View {
                     Button("Mark as paid"){pay(b,b.balance)}
                 }
             }
-            Button("Issue Credit Note",role:.destructive){action="Cancel with a credit note?";confirming=true}
+            if market.trades.contains(where:{$0.bill==b.id}) {Text("Manage refunds from the order.")}
+            else {Button("Issue Credit Note",role:.destructive){action="Cancel with a credit note?";confirming=true}}
         }
     }
     func issue(_ b:Bill){
