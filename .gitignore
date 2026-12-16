@@ -55,3 +55,4 @@ app.*.map.json
 Native/Shared/LocalDemo.swift
 Native/Previews/
 Launch-plan.*
+!.env.example
