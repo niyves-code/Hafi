@@ -29,6 +29,13 @@ More includes Profile, Settings, in-app Notifications, Reports, History and Sign
 
 Weekly begins Monday. Monthly begins on the first. Three and six months include the current partial calendar month and the preceding two or five months. Yearly means January 1 through today. The reporting day follows Bujumbura time. Tax rounds to whole BIF per line. Reports count completed checkout orders on the completion date. Standalone documents count on their issue date, including unpaid and partially paid documents. Payments update the outstanding balance. Credit notes reverse the amount, tax and withholding on the credit date. Drafts and undocumented orders are excluded.
 
+## Service duration pricing
+
+- In **Shop → Shop owner**, edit **Socket installation** or create a service. Add an hourly, daily, custom multi-day, weekly, monthly or yearly price. Each option has its own VAT, minimum number of periods, note and availability switch. Save the option and the listing. Services without duration options keep their fixed price.
+- Manual pricing sets the pre-tax amount for one period. Automatic pricing for multi-day and longer periods multiplies the daily rate by the actual number of calendar days. One month from January 31 ends on the last day of February at the same time. Search compares the minimum bookable totals including VAT and uses today for estimates. Checkout recalculates for the selected start. An accepted offer keeps its agreed amount.
+- In **Shop → Buyer**, try **Equipment rental** for three days. At 25 000 FBu per day, the invoice shows 75 000 FBu plus 13 500 FBu VAT, totalling 88 500 FBu. Try **Car rental** for weekly and automatic monthly pricing, **Cleaner** for yearly pricing and **Electrician** for a two-hour minimum.
+- Starts use whole hours in Bujumbura time. The booking occupies a continuous interval across all the provider’s services. Every date touched must be a working day. A second booking can start exactly when the previous one ends. Cancellation and refund reopen the interval. This preview enforces conflicts on one device. Production needs an atomic reservation on the server before charging across devices.
+
 ## Orders and payments
 
 Both apps use the same Swift order and payment logic. The seeded demo includes buyer, seller and rider examples. Devices have separate data. Register two accounts on one device to play both sides of a new sale. The fictional seeded providers cannot sign in or answer new orders automatically.
