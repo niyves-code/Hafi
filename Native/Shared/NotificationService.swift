@@ -14,6 +14,10 @@ enum NotificationService {
             m.orderNotices.insert(notice,at:0)
         }
     }
+    static func commissionReminder(_ m:inout Market,_ o:Trade,_ time:Double,_ owed:Int) {
+        let message="Cash commission · "+WalletService.money(owed)+" of "+WalletService.money(OrderConfig.cashDebtLimit)+". Settle in Seller Wallet to keep accepting cash."
+        m.orderNotices.insert(OrderNotice(user:o.seller,order:o.id,time:time,message:message,sms:false),at:0)
+    }
     static func inbox(_ m:Market)->[OrderNotice] {
         m.me.notifications ? m.orderNotices.filter{$0.user==m.current}:[]
     }

@@ -294,7 +294,11 @@ struct OrderFlow:Codable {
                 if let label=o.periodLabel,let end=o.endSlot {card("Ends · "+OrderService.slotText(end),label+(o.duration?.note.isEmpty==false ? " · "+(o.duration?.note ?? ""):""))}
             }
             if buyer && o.accepted==nil && !o.closed {button("Cancel order","cancel")}
-            if seller && o.waiting {button(o.service ? "Confirm booking":"Accept order","accept",0,true);button("Decline order","decline")}
+            if seller && o.waiting {
+                if WalletService.canAccept(m,o){button(o.service ? "Confirm booking":"Accept order","accept",0,true)}
+                else {note("Cash orders paused. Settle your commission in Seller Wallet before accepting. Digital orders are still available.")}
+                button("Decline order","decline")
+            }
             if seller && o.accepted != nil && o.payment.method == .cash && o.payment.state == .pending && !o.problem {button("Cash received","cash",0,true)}
             if o.canAdvance(m.current) && (o.next != .delivered || o.bill != nil) {button("Mark "+o.next.rawValue,"advance",0,true)}
             if o.rider==m.current && !o.closed && !o.problem {
@@ -324,7 +328,12 @@ struct OrderFlow:Codable {
             if !o.service {card("Pickup point",o.pickup)}
             if o.delivery != .pickup {card(o.service ? "Service address":"Drop-off",o.address)}
             summary(o)
-            if seller {note("Platform fee · "+money(o.payment.fee))}
+            if seller {
+                for (title,value) in WalletService.split(m,o){card(title,WalletService.money(value))}
+                if !o.closed && !o.problem && [.pending,.held].contains(o.payment.state) {
+                    note("Estimated commission · "+TaxConfig.rateLabel(WalletService.rate(o)))
+                }
+            }
             for event in o.events {b.append(Block("event",event.title,OrderService.stamp(event.time)))}
         }
         if !failure.isEmpty {b.insert(Block("error",failure),at:min(b.count,1))}

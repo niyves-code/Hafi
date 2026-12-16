@@ -23,6 +23,7 @@ struct Trade:Codable,Equatable,Identifiable {
     var duration:ServiceRate?,periods:Int?
     var ask:String?,category:String?,slot:Int?,rider:Int?
     var delivery=Delivery.pickup,address="",pickup="",fee=0
+    var walletShop:String?
     var payment=Payment(),stage=OrderStage.placed
     var number="Checkout",thread=UUID().uuidString
     var placed:Double?,accepted:Double?,delivered:Double?,completed:Double?
@@ -116,6 +117,7 @@ enum OrderService {
             o.duration=rate;o.periods=rate.minimum
             o.reprice()
         }
+        if let service {o.walletShop=item(m,seller,service)?.walletShop}
         o.category=AIService.category(o.title)
         o.delivery=o.service ? .visit:.pickup
         o.pickup=BillingParty(m.members[seller]).address
@@ -126,6 +128,7 @@ enum OrderService {
         guard let key=r.key,let seller=q.seller,seller != m.current,!m.trades.contains(where:{$0.ask==key}) else{return false}
         let service=listing?.service ?? !["Building materials","Groceries","Food","Goods","Agriculture","Phone bundles"].contains(r.category ?? "")
         var o=Trade(buyer:m.current,seller:seller,service:service,products:lines,listingIDs:[listing?.id ?? ""],ask:key,category:r.category)
+        o.walletShop=listing?.walletShop
         o.pickup=BillingParty(m.members[seller]).address
         o.delivery=service ? .visit:.pickup;o.address=r.area
         if let listing,listing.timed {
@@ -187,10 +190,13 @@ enum OrderService {
         var o=draft
         guard o.buyer==m.current,o.seller != m.current,o.placed==nil,!o.products.isEmpty,
               !m.trades.contains(where:{$0.id==o.id && ($0.placed != nil || $0.closed)}) else{return "This checkout is closed."}
+        o.payment.commissionRate=nil
         if let ask=o.ask {
             guard let saved=m.trades.first(where:{$0.id==o.id && $0.ask==ask}),saved.products==o.products,saved.seller==o.seller,saved.listingIDs==o.listingIDs,saved.service==o.service,saved.duration==o.duration,saved.periods==o.periods else{return "Offer changed."}
+            o.category=saved.category;o.walletShop=saved.walletShop
         } else {
             guard var clean=checkout(m,seller:o.seller,service:o.service ? o.listingIDs.first:nil),clean.listingIDs==o.listingIDs else{return "Your cart changed. Review checkout again."}
+            o.category=clean.category;o.walletShop=clean.walletShop
             if let rate=o.duration {
                 guard let id=o.listingIDs.first,let listing=item(m,o.seller,id),listing.activeRates.contains(rate),
                       let start=o.slot,let line=rate.line(listing.name,start:start,count:o.units) else{return "Pricing changed. Choose an active duration."}
@@ -213,6 +219,7 @@ enum OrderService {
             o.rider=nil
             guard o.fee==(o.delivery == .seller ? m.members[o.seller].profile.deliveryFee ?? 0:0) else{return "Delivery price changed."}
         }
+        o.payment.commissionRate=WalletService.rate(o)
         if let reason=PaymentService.authorize(&o,approved:approved){return reason}
         var work=m
         o.number="HF-"+String(o.id.prefix(8));o.placed=now
@@ -244,6 +251,7 @@ enum OrderService {
     private static func complete(_ m:inout Market,_ o:inout Trade,_ t:Double,automatic:Bool) {
         o.completed=t
         PaymentService.release(&o)
+        WalletService.record(&m,o,t)
         event(&m,&o,.completed,t,automatic ? "Completed · Auto-release":"Completed")
         closeChat(&m,o,true)
         let record=Record(id:o.id,buyer:o.buyer,seller:o.seller,provider:m.members[o.seller].profile.name,area:m.members[o.seller].profile.area,item:o.title+(o.periodLabel.map{" · "+$0} ?? ""),date:day(t),amount:o.total-o.tax,tax:o.tax,issued:true,sample:o.sample,category:o.category,askID:o.ask,billingLines:o.lines,listingID:o.listingIDs.first)
@@ -251,6 +259,7 @@ enum OrderService {
     }
     private static func reverse(_ m:inout Market,_ o:inout Trade,_ t:Double,_ title:String)->Bool {
         if o.stage != .requested {event(&m,&o,.cancelled,t,title)}
+        WalletService.reverse(&m,o,t)
         PaymentService.reverse(&o)
         if let bill=o.bill {
             event(&m,&o,.refunded,t,o.payment.method == .cash ? "Cash refunded in person":"Refunded")
@@ -290,13 +299,14 @@ enum OrderService {
             guard reverse(&work,&o,now,"Cancelled by buyer") else{return false}
         case "decline" where seller && o.waiting:
             guard reverse(&work,&o,now,"Declined by seller") else{return false}
-        case "accept" where seller && o.waiting:
+        case "accept" where seller && o.waiting && WalletService.canAccept(m,o):
             o.accepted=now
             event(&work,&o,o.service ? .confirmed:.accepted,now)
-        case "cash" where seller && o.accepted != nil && o.payment.method == .cash && o.payment.state == .pending:
+        case "cash" where seller && !o.problem && o.accepted != nil && o.payment.method == .cash && o.payment.state == .pending:
             guard available(work,o) else{return false}
             PaymentService.receive(&o)
             guard paid(&work,&o,now) else{return false}
+            WalletService.record(&work,o,now)
         case "job" where o.rider==m.current && o.accepted != nil && !o.riderAccepted && [.accepted,.preparing].contains(o.stage):
             o.riderAccepted=true
             event(&work,&o,o.stage,now,"Rider accepted")
@@ -312,6 +322,7 @@ enum OrderService {
         case "confirm" where buyer && o.handedOver:
             complete(&work,&o,now,automatic:false)
         case "return" where buyer && o.canReturn(now) && !text.isEmpty:
+            if o.payment.method != .cash {WalletService.reverse(&work,o,now)}
             PaymentService.reserveClaim(&o)
             o.reason=text;o.photos=Array(photos.prefix(5))
             event(&work,&o,.requested,now)
@@ -323,6 +334,7 @@ enum OrderService {
         case "dispute" where buyer && ((o.stage == .requested && !o.decision.isEmpty) || (o.accepted != nil && !o.problem && (o.completed==nil || o.canReturn(now)))):
             guard !text.isEmpty || !o.reason.isEmpty else{return false}
             if o.reason.isEmpty {o.reason=text;o.photos=Array(photos.prefix(5))}
+            WalletService.reverse(&work,o,now,disputed:true)
             PaymentService.freeze(&o)
             event(&work,&o,.disputed,now)
         default:return false

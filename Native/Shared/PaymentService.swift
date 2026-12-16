@@ -9,7 +9,7 @@ enum Escrow:String,Codable {
 }
 struct Payment:Codable,Equatable {
     var method=Tender.lumi,state=Escrow.pending
-    var fee=0
+    var commissionRate:Int?
     var label:String {state == .disputed ? "Disputed · Funds held":state.rawValue}
 }
 
@@ -23,7 +23,6 @@ enum PaymentService {
         guard approved else{return order.payment.method == .card ? "The mock card issuer declined this payment.":"The wallet prompt was declined or timed out."}
         if order.payment.method != .cash {
             order.payment.state = .held
-            order.payment.fee=TaxConfig.tax(order.itemsTotal,OrderConfig.platformBasisPoints)
         }
         return nil
     }
@@ -35,7 +34,6 @@ enum PaymentService {
     }
     static func reverse(_ order:inout Trade){
         order.payment.state = order.payment.state == .pending ? .void:.refunded
-        order.payment.fee=0
     }
     // A post-release claim needs a gateway-supported payout reversal in production.
     static func reserveClaim(_ order:inout Trade){

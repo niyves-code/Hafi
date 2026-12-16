@@ -45,6 +45,7 @@ struct Listing: Codable, Equatable, Identifiable {
     var id = UUID().uuidString
     var name = "", summary = "", details = ""
     var rates:[ServiceRate]?
+    var walletShop:String?
     var stock:Int?
     var remaining:Int {stock ?? OrderConfig.initialStock}
     var unit:String?,discount:Int?
@@ -99,6 +100,7 @@ struct Member: Codable, Equatable {
     var blocked:Set<Int>?,reported:Set<Int>?
     var bookmarks:Set<Int>?, favorites:Set<Int>?
     var notifications = true
+    var branches:[WalletService.Shop]?
     var fullName:String {[first,middle,last].filter{!$0.isEmpty}.joined(separator:" ")}
 }
 
@@ -128,6 +130,7 @@ struct Summary {
 }
 
 struct Market: Codable, Equatable {
+    var wallet:WalletService?
     var orderStore:[Trade]?,cartStore:[CartItem]?,noticeStore:[OrderNotice]?
     var trades:[Trade] {get{orderStore ?? []} set{orderStore=newValue}}
     var basket:[CartItem] {get{cartStore ?? []} set{cartStore=newValue}}
