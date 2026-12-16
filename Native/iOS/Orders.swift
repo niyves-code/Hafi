@@ -47,10 +47,10 @@ struct OrderSheet:View {
                 perform("o.back")
             })
             .marketList($market)
-            .alert("Check this order",isPresented:Binding(get:{!flow.failure.isEmpty && flow.page != "failed"},set:{if !$0{flow.failure=""}})){
+            .alert(flow.page.hasPrefix("wallet") ? "Seller Wallet":"Check this order",isPresented:Binding(get:{!flow.failure.isEmpty && flow.page != "failed"},set:{if !$0{flow.failure=""}})){
                 Button("OK",role:.cancel){}
             }message:{Text(flow.failure)}
-            .navigationTitle(flow.page=="detail" ? "Order details":"")
+            .navigationTitle(flow.page=="detail" ? "Order details":flow.page.hasPrefix("wallet") ? "Seller Wallet":"")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar{
                 if flow.back {
@@ -91,6 +91,18 @@ struct OrderSheet:View {
     }
     @ViewBuilder func content(_ b:Block)->some View {
         switch b.kind {
+        case "balance":
+            VStack(alignment:.leading,spacing:8){
+                Label("Net balance",systemImage:"wallet.bifold.fill").font(.headline)
+                Text(b.title).font(.largeTitle.bold()).monospacedDigit().minimumScaleFactor(0.75)
+                Text(b.detail).font(.subheadline).foregroundStyle(.white.opacity(0.86))
+            }.padding(.vertical,10).foregroundStyle(.white)
+                .listRowBackground(LinearGradient(colors:[Color(red:0.07,green:0.34,blue:0.28),Color(red:0.03,green:0.21,blue:0.19)],startPoint:.topLeading,endPoint:.bottomTrailing))
+                .accessibilityElement(children:.combine)
+        case "metric":
+            LabeledContent(b.title,value:b.detail).monospacedDigit()
+        case "disabled":
+            Button(b.title){}.disabled(true)
         case "hero":
             VStack(alignment:.leading,spacing:6){
                 if flow.page=="processing" {ProgressView().controlSize(.large)}
@@ -109,7 +121,9 @@ struct OrderSheet:View {
         case "row":
             Button{perform(b.action,b.index)} label:{
                 HStack(spacing:12){
-                    Image(systemName:flow.role=="rider" ? "bicycle":"shippingbox.fill")
+                    Image(systemName:b.action=="o.walletLog" ? "list.bullet.rectangle" :
+                          b.action=="o.walletStatement" ? "doc.text" :
+                          flow.role=="rider" ? "bicycle":"shippingbox.fill")
                         .frame(width:38,height:38).foregroundStyle(Color.hafi).background(Color.hafi.opacity(0.1),in:Circle())
                     VStack(alignment:.leading,spacing:4){
                         Text(b.title).font(.headline)
@@ -136,7 +150,7 @@ struct OrderSheet:View {
             VStack(alignment:.leading){
                 Text(b.title).font(.caption).foregroundStyle(.secondary)
                 TextField(b.title,text:Binding(get:{flow.fields[b.action] ?? b.detail},set:{flow.fields[b.action]=$0}),axis:.vertical)
-                    .keyboardType(b.action.hasSuffix("Fee") ? .numberPad:.default)
+                    .keyboardType(b.action=="walletPhone" ? .phonePad:b.action.hasSuffix("Fee") ? .numberPad:.default)
             }
         case "quantity":
             if b.action=="o.units" {

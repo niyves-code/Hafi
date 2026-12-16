@@ -654,6 +654,7 @@ public final class MainActivity extends Activity {
                 if(a.equals("askText")){box.setHint("A ride, rice, an electrician…");box.setMinLines(2);}
                 if(a.equals("address"))box.setHint("Address or "+opts.optString(0));
                 if(a.equals("qty"))box.setHint("1");
+                if(a.equals("walletPhone"))box.setInputType(InputType.TYPE_CLASS_PHONE);
                 if(a.equals("low")||a.equals("high")||a.equals("qty"))box.setInputType(InputType.TYPE_CLASS_NUMBER);
                 box.setContentDescription(title);
                 if(a.equals("secret"))box.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -701,9 +702,18 @@ public final class MainActivity extends Activity {
                 TextView off=pill(title,MUTED,0xffe2e5df,0,50,16);off.setEnabled(false);add(body,off,15);break;
             }
 
+            case "metric": {
+                boolean stack=getResources().getConfiguration().fontScale>1.25f;
+                LinearLayout line=row(stack);pad(line,13,12);line.setBackground(bg(WHITE,14,0));
+                TextView label=txt(title,15,INK,false),value=txt(detail,16,GREEN,true);
+                if(stack){add(line,label,0);add(line,value,4);}
+                else{weight(line,label,0);value.setGravity(Gravity.END);weight(line,value,6);}
+                add(body,line,7);break;
+            }
+            case "balance":
             case "hero": {
                 LinearLayout box=row(true);box.setBackground(bg(GREEN,23,0));pad(box,19,18);
-                TextView city=txt("◎  BUJUMBURA",12,LIME,true);city.setLetterSpacing(0.13f);box.addView(city);
+                TextView city=txt(k.equals("balance")?"SELLER WALLET   /   NET BALANCE":"◎  BUJUMBURA",12,LIME,true);city.setLetterSpacing(0.13f);box.addView(city);
                 TextView label=txt(title,29,WHITE,true);label.setTypeface(Typeface.DEFAULT_BOLD);add(box,label,8);
                 add(box,txt(detail,14,MINT,false),6);add(body,box,0);break;
             }

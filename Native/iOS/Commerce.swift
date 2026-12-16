@@ -110,6 +110,7 @@ struct ShopHome:View {
             OrderLink(market:$market,title:"Delivery jobs",icon:"bicycle",route:"rider")
             OrderLink(market:$market,title:"Delivery settings",icon:"truck.box",route:"fees")
             NavigationLink {InvoicesView(market:$market,sales:true)} label:{Label("Invoices",systemImage:"doc.text")}
+            OrderLink(market:$market,title:"Seller Wallet",icon:"wallet.bifold",route:"wallet")
             NavigationLink { Reports(market:$market,sales:true) } label:{Label("Sales & taxes",systemImage:"chart.bar")}
         }
         Section("My listings") {
@@ -354,6 +355,13 @@ struct Reports:View {
                     ForEach(Days.filters.indices,id:\.self){i in Text(Days.filters[i]).tag(i)}
                 }
                 Text(result.label).font(.subheadline).foregroundStyle(.secondary)
+            }
+            if sales {
+                Section("Completed orders") {
+                    ForEach(WalletService.sales(market,range:result.range).rows,id:\.0){row in
+                        LabeledContent(row.0,value:WalletService.money(row.1)).monospacedDigit()
+                    }
+                }
             }
             Section {
                 Text(bif(result.total)).font(.largeTitle.bold()).foregroundStyle(Color.hafi)

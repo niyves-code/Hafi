@@ -146,7 +146,7 @@ private struct Screen: Codable {
             "chats","openRoom","chat","problem","chatOrder","askOrder","purchase","pick","acceptOffer",
             "billRef","historyDocument","verifyLink","noticeOrder","noticeAsk","noticePurchase","chatAsk",
             "o.chat","o.bill","o.credit","o.rate","details","edit","add","reviews","showDocument","invoice",
-            "rating","ordersBuyer","ordersSeller","ordersRider","ordersFees","ordersCart","listBills",
+            "rating","ordersBuyer","ordersSeller","ordersRider","ordersFees","ordersWallet","ordersCart","listBills",
             "profile","reports","historyBills","favorites","settings","alerts","respond","open","newRate","editRate"
         ]
         let refresh=key=="refresh" || key=="orderTick"
@@ -553,6 +553,7 @@ private struct Screen: Codable {
                 row("Order management","New orders, fulfilment and returns","ordersSeller")
                 row("Delivery jobs","Pickup and delivery","ordersRider")
                 row("Delivery settings","Fees and vehicle","ordersFees")
+                row("Seller Wallet","Balances, commission and payouts","ordersWallet")
             }
             row("Invoices",buyer ? "Receipts, tax invoices and credit notes":"Drafts, payments and credit notes","listBills")
             if buyer {
@@ -678,6 +679,13 @@ private struct Screen: Codable {
             hero("Reports",r.label)
             choice("","sales",["Spending","Sales"],sales ? 1:0)
             b.append(Block("period","Period",Days.filters[period],"period",Days.filters,period))
+            if sales {
+                note("Completed orders")
+                for row in WalletService.sales(market,range:r.range).rows {
+                    b.append(Block("metric",row.0,WalletService.money(row.1)))
+                }
+                note("Net billed sales")
+            }
             card(price(r.total),"Before tax "+price(r.amount)+"\nTaxes "+price(r.tax)+"\n\(r.entries.count) "+(r.entries.count==1 ? "transaction":"transactions"))
             note("Withholding · "+price(r.withholding))
             if r.entries.contains(where:{$0.sample}){note("Includes demo transactions.")}
@@ -919,13 +927,13 @@ private extension Screen {
     }
     mutating func orderAction(_ key:String,_ index:Int,_ input:[String:String])->Bool {
         if ["ask","history","shop","more","listBills","invoice","verifyLink"].contains(key){returnToOrder=false}
-        let roots=["ordersBuyer":"buyer","ordersSeller":"seller","ordersRider":"rider","ordersCart":"cart","ordersFees":"fees"]
+        let roots=["ordersBuyer":"buyer","ordersSeller":"seller","ordersRider":"rider","ordersCart":"cart","ordersFees":"fees","ordersWallet":"wallet"]
         if let role=roots[key] {flow=OrderFlow(role);page="orders";draft=[:];return true}
         if key=="askOrder",let r=core.selected,let o=market.trades.first(where:{$0.ask==r.key && $0.buyer==market.current}) {openFlow(o);return true}
         if key=="chatOrder",let o=market.trades.first(where:{$0.thread==thread && $0.party(market.current)}) {openFlow(o);return true}
         if key=="resumeOrder"{page="orders";returnToOrder=false;return true}
         guard page=="orders" else{return false}
-        for k in ["destination","reason","vehicle","rideFee","deliveryFee"] {if let v=input[k]{flow.fields[k]=v}}
+        for k in ["destination","reason","vehicle","rideFee","deliveryFee","walletPhone"] {if let v=input[k]{flow.fields[k]=v}}
         if key=="attached",flow.page=="issue",let photo=attachment(input),flow.photos.count<5 {flow.photos.append(photo);return true}
         if key=="orderTick"{return true}
         guard key.hasPrefix("o.") else{return false}

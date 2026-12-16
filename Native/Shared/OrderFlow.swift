@@ -3,14 +3,15 @@ import Foundation
 // Both native renderers use this navigation state and the same allowed actions.
 struct OrderFlow:Codable {
     var page="queue",role="buyer",tab=0,key="",issue="",failure=""
+    var walletView=WalletFlow()
     var checkout:Trade?
     var fields=[String:String](),photos=[Attachment]()
     var approved=true,slotOffset=0
     init(_ route:String="buyer"){
-        if route=="cart" || route=="fees" {page=route}
+        if route=="cart" || route=="fees" || route=="wallet" {page=route}
         else {role=route}
     }
-    var back:Bool { !["queue","cart","fees","processing"].contains(page) }
+    var back:Bool { !["queue","cart","fees","processing","wallet"].contains(page) }
     func order(_ m:Market)->Trade? {m.trades.first{$0.id==key && $0.party(m.current)}}
     func queue(_ m:Market)->[Trade] {
         m.trades.filter{o in
@@ -47,6 +48,10 @@ struct OrderFlow:Codable {
     mutating func update(_ m:inout Market,_ action:String,_ i:Int=0){
         let a=String(action.dropFirst(2))
         failure=""
+        if page.hasPrefix("wallet"){walletUpdate(&m,a,i);return}
+        if a=="back",page=="detail",let origin=walletView.origin {
+            page=origin;walletView.origin=nil;key="";return
+        }
         let cart=OrderService.cart(m)
         switch a {
         case "back":
@@ -142,6 +147,7 @@ struct OrderFlow:Codable {
     }
 
     func blocks(_ m:Market)->[Block] {
+        if page.hasPrefix("wallet"){return walletBlocks(m)}
         var b=[Block]()
         func money(_ n:Int)->String {m.desk.money(n).replacingOccurrences(of:" BIF",with:" FBu")}
         func hero(_ title:String,_ detail:String){b.append(Block("hero",title,detail))}
