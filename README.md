@@ -23,11 +23,23 @@ Use the four tabs to Ask, manage Requests, switch Shop roles or open More. The i
 
 The animated placeholder mark plays at launch. Each cold start opens Sign In. Use the requested test email and password, or create a local phone account. The preview uses 123456 for the fake OTP. Middle name is optional. Return with the same phone and password. Google and Apple are visual previews only. Use fictitious data. Demo records and credential verifiers are stored on this device and are unsuitable for production.
 
-Everyone can switch between Shop owner and Buyer in Shop. Add or edit services and goods, enter pre-tax BIF prices and a percentage tax rate, and set availability. A disabled listing is hidden. An unavailable listing is visible but cannot be purchased. The Buyer tab shows your own enabled listings too. Use a different local account to simulate buying one of them. Each profile has a repeating weekly work schedule and a calendar. Simulated purchases record spending and sales without moving money.
+Everyone can switch between Shop owner and Buyer in Shop. Add or edit services and goods, enter pre-tax BIF prices and a percentage tax rate, and set availability. A disabled listing is hidden. An unavailable listing is visible but cannot be purchased. The Buyer tab shows your own enabled listings too. Use a different local account to simulate buying one of them. Each profile has a repeating weekly work schedule and a calendar. Simulated purchases record order history without moving money. Issued documents drive reports.
 
 More includes Profile, Settings, in-app Notifications, Reports, History and Sign Out. New marketplace screens use English. Some navigation and request labels also support French. The test account includes fictional purchase history. New accounts start empty. A purchase with an invoice offers a PDF via the iOS Files picker or Android document picker. The sample invoice is not a fiscal document. The report download remains disabled.
 
-Weekly begins Monday. Monthly begins on the first. Three and six months include the current partial calendar month and the preceding two or five months. Yearly means January 1 through today. The reporting day follows Bujumbura time. Taxes round once to the nearest whole BIF per transaction. Rates are user-entered examples. Orders closed without buying do not count. Manual quotes do not include a separately recorded tax.
+Weekly begins Monday. Monthly begins on the first. Three and six months include the current partial calendar month and the preceding two or five months. Yearly means January 1 through today. The reporting day follows Bujumbura time. Tax rounds to whole BIF per line. Reports count the full issued amount on the issue date, including unpaid and partially paid documents. Payments update the outstanding balance. Credit notes reverse the amount, tax and withholding on the credit date. Drafts and undocumented orders are excluded.
+
+## Invoices and receipts
+
+1. In More → Profile, enter contact details, an optional tax identification number (TIN), VAT registration, preferred document language and terms. A tax invoice requires both VAT registration and a nonblank TIN. Other sellers issue receipts. A business buyer can supply their TIN in the same profile.
+2. Accepting a response in My Asks or a chat price offer creates a seller-only draft. Switch to the seller account on the same device to review it. Shop → Shop owner → Invoices also lets the seller start a draft for a completed order with no document. The seeded demo account has a draft, an unbilled sale and examples of issued documents.
+3. Review the item, unit, discount, quantity, tax, due date, withholding and terms. Listing prices are before tax. A negotiated offer is an inclusive total. The linked listing supplies its tax rate when available. Issue allocates the next seller-specific number for that document type. R, T and C identify receipts, tax invoices and credits. The series continue across years.
+4. Record partial payments or settle the remaining balance. Issued content is locked. Issue a full credit note to cancel the original. The original and its payments remain available for reconciliation. A refund is separate.
+5. In Shop → Buyer → Invoices, filter by seller, status or date. Open a document, switch between English and French, follow its reference, preview, download or share the PDF, or open the seller chat. User-entered item names and terms keep their original language.
+
+Shared/InvoiceService.swift controls document access and transitions. Shared/TaxConfig.swift holds the Burundi preview VAT default and country settings. Other markets have no configured default rate yet. Shared/DocumentPDF.swift generates the PDF and QR code. Shared/SeedData.swift provides local fixtures. iOS/Billing.swift and Android/Bridge.swift provide the two native flows.
+
+The QR opens a Hafi link and checks the signed-in participant’s local record. It cannot certify a printed amount or verify a different device’s data. Tax authority validation is a placeholder. Before production, move issuance, seller identity, sequence allocation, audit history, payment updates and verification to an authenticated backend with atomic transactions and idempotent retries. Add the applicable tax authority integration there. Clearing application data resets the local ledger.
 
 ## Source
 
@@ -41,7 +53,7 @@ These are local demo builds for the simulators. Prices are illustrative. No remo
 
 Run Native/test-ios.zsh to exercise the four iOS tabs and the buyer and shop workflow in a temporary in-memory session.
 
-Shared/Marketplace.swift contains the shared marketplace, report intervals and invoice content. Account.swift and Commerce.swift present these in SwiftUI. Android/Bridge.swift provides the same operations for Android. For bridge tests, run swiftc Shared/*.swift Android/Bridge.swift Tests/AndroidFlow.swift -o .build/android-test && .build/android-test from Native.
+Shared/Marketplace.swift contains the shared marketplace, report intervals and order history. Account.swift and Commerce.swift present these in SwiftUI. Android/Bridge.swift provides the same operations for Android. For bridge tests, run swiftc Shared/*.swift Android/Bridge.swift Tests/AndroidFlow.swift -o .build/android-test && .build/android-test from Native.
 
 ## Fresh checkout
 
