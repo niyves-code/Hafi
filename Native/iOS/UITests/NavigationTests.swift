@@ -357,6 +357,43 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Order details"].waitForExistence(timeout:5))
     }
 
+    @MainActor func testSellerWallet() {
+        let app=XCUIApplication()
+        app.launchArguments=["-HafiUITest","-HafiSeedTest"]
+        app.launch()
+        let shop=app.tabBars.firstMatch.buttons["Shop"]
+        XCTAssertTrue(shop.waitForExistence(timeout:8))
+        shop.tap()
+        let wallet=app.buttons["Seller Wallet"].firstMatch
+        reach(wallet,in:app)
+        wallet.tap()
+        let settle=app.buttons["Settle now"].firstMatch
+        XCTAssertTrue(settle.waitForExistence(timeout:5))
+        let shot=XCTAttachment(screenshot:app.screenshot())
+        shot.name="SellerWallet";shot.lifetime = .keepAlways;add(shot)
+        for title in ["Transaction history","Monthly statements"] {
+            let item=app.buttons.containing(NSPredicate(format:"label CONTAINS %@",title)).firstMatch
+            reach(item,in:app,sheet:true)
+            item.tap()
+            let expected=title=="Transaction history" ? title:"Commission statement"
+            XCTAssertTrue(app.staticTexts[expected].firstMatch.waitForExistence(timeout:4))
+            app.navigationBars.buttons["Back"].firstMatch.tap()
+        }
+        reach(settle,in:app,sheet:true)
+        settle.tap()
+        let confirm=app.buttons["Confirm settlement"].firstMatch
+        reach(confirm,in:app,sheet:true)
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format:"label CONTAINS 'Settlement simulated'")).firstMatch.waitForExistence(timeout:5))
+        XCTAssertFalse(settle.isEnabled)
+        app.buttons["Withdraw"].firstMatch.tap()
+        let pay=app.buttons["Confirm withdrawal"].firstMatch
+        reach(pay,in:app,sheet:true)
+        pay.tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format:"label CONTAINS 'Withdrawal simulated'")).firstMatch.waitForExistence(timeout:5))
+        XCTAssertFalse(app.buttons["Withdraw"].firstMatch.isEnabled)
+    }
+
     @MainActor func testOrders() throws {
         let app=XCUIApplication()
         app.launchArguments=["-HafiUITest","-HafiSeedTest"]
