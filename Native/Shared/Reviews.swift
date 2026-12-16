@@ -58,7 +58,8 @@ extension Market {
         let category=AIService.category(query)
         let values=visible.filter {seller,item in
             guard filter.accepts(item) else{return false}
-            let text=AIService.clean(item.name+" "+item.summary+" "+members[seller].profile.name)
+            let shop=ShopService.get(self,seller,item.walletShop ?? WalletService.primary)
+            let text=AIService.clean([item.name,item.summary,shop["name"],shop["short"],shop["category"],shop["sub"]].joined(separator:" "))
             return query.isEmpty || text.contains(query) || (category != "Other" && AIService.category(item.name)==category && AIService.compatible(query,with:item.name,category:category))
         }
         return values.map{pair in (pair,score(pair.0,pair.1,today))}.sorted{$0.1>$1.1}.map{$0.0}
@@ -92,7 +93,7 @@ extension Market {
     }
     var saved:[Int] {
         let ids=(me.favorites ?? []).union(me.bookmarks ?? [])
-        return ids.sorted{members[$0].profile.name<members[$1].profile.name}
+        return ids.filter{members[$0].active}.sorted{members[$0].profile.name<members[$1].profile.name}
     }
     mutating func toggleSave(_ id:Int,favorite:Bool){
         guard members.indices.contains(id),id != current else{return}

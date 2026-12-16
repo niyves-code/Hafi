@@ -186,10 +186,10 @@ struct WalletService:Codable,Equatable {
         action == .settle ? balance.owed:max(0,balance.net)
     }
     static func transfer(_ m:inout Market,shop:String?,action:Transfer,network:Tender,phone:String,
-                         expected:Int,time:Double=OrderService.now)->String? {
+                         expected:Int,time:Double=OrderService.now,registered:Bool=false)->String? {
         let selected=shops(m).filter{shop==nil || $0.id==shop}
         guard !selected.isEmpty,[Tender.lumi,.eco].contains(network),
-              Market.phoneOK(Market.identity(phone)) else{return "Choose mobile money and enter a valid phone number."}
+              (registered && action == .withdraw || Market.phoneOK(Market.identity(phone))) else{return "Choose mobile money and enter a valid phone number."}
         let total=transferAmount(balance(m,shop:shop),action)
         guard total>0,total==expected else{return "Balance changed. Review the amount and try again."}
         if action == .withdraw && total<OrderConfig.minimumWithdrawal {
@@ -199,7 +199,9 @@ struct WalletService:Codable,Equatable {
         for branch in selected where remaining>0 {
             let value=min(remaining,transferAmount(balance(work,shop:branch.id),action))
             guard value>0 else{continue}
-            let detail=network.rawValue+" · ••• "+String(Market.identity(phone).suffix(4))+" · Simulation"
+            let d=ShopService.get(m,m.current,branch.id)
+            if registered && d.lastFour.isEmpty{return "Set up payout details for "+branch.name}
+            let detail=(registered ? d.payout:network.rawValue+" · ••• "+String(Market.identity(phone).suffix(4)))+" · Simulation"
             let cash=action == .settle
             post(&work,m.current,branch.id,time,cash ? .settlement:.payout,
                  available:cash ? 0:-value,debt:cash ? -value:0,detail:detail)

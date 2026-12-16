@@ -38,7 +38,7 @@ extension OrderFlow {
         case "walletSettle","walletWithdraw":
             walletView.action=action=="walletSettle" ? .settle:.withdraw
             walletView.expected=W.transferAmount(W.balance(m,shop:shop),walletView.action)
-            let phone=BillingParty(m.me).phone
+            let phone=walletView.action == .settle ? BillingParty(m.me).phone:""
             fields["walletPhone"]=Market.phoneOK(Market.identity(phone)) ? phone:""
             page="walletTransfer"
         case "walletNetwork":
@@ -46,11 +46,11 @@ extension OrderFlow {
         case "walletConfirm" where page=="walletTransfer":
             let network=WalletFlow.networks[walletView.network]
             if let error=W.transfer(&m,shop:shop,action:walletView.action,network:network,
-                    phone:fields["walletPhone"] ?? "",expected:walletView.expected){
+                    phone:fields["walletPhone"] ?? "",expected:walletView.expected,registered:walletView.action == .withdraw){
                 failure=error;return
             }
             let label=walletView.action == .withdraw ? "Withdrawal":"Settlement"
-            walletView.receipt=label+" simulated · "+W.money(walletView.expected)+" via "+network.rawValue
+            walletView.receipt=label+" simulated · "+W.money(walletView.expected)+(walletView.action == .withdraw ? " to registered payout account":" via "+network.rawValue)
             fields.removeValue(forKey:"walletPhone")
             page="wallet"
         default:break
@@ -100,8 +100,14 @@ extension OrderFlow {
             let i=walletView.network
             b.append(Block("hero",pay ? "Settle commission":"Withdraw",names[index]))
             metric(pay ? "Amount to settle":"Net payout",walletView.expected)
+            if !pay {
+                for branch in shops where (selected==nil || selected==branch.id) && W.balance(m,shop:branch.id).net>0 {
+                    b.append(Block("card",branch.name,ShopService.get(m,m.current,branch.id).payout))
+                }
+            }else{
             b.append(Block("period","Network",networks[i],"o.walletNetwork",networks,i))
             b.append(Block("field","Mobile money number",fields["walletPhone"] ?? "","walletPhone"))
+            }
             b.append(Block("note","Simulation only. Your demo ledger will update. No money will move."))
             b.append(Block("button",pay ? "Confirm settlement":"Confirm withdrawal","","o.walletConfirm"))
         case "walletLog":

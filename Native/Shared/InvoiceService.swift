@@ -90,6 +90,7 @@ struct Bill:Codable,Equatable,Identifiable {
     var serial:Int?,number:String?,issued:Int?,cancelled:Int?
     var original:String?,originalNumber:String?
     var payments=[BillPayment]()
+    var branch:String?
     var sample=false
     var paid:Int {payments.reduce(0){$0+$1.amount}}
     var subtotal:Int {lines.reduce(0){$0+$1.gross}}
@@ -150,12 +151,13 @@ enum InvoiceService {
     static func unbilled(_ m:Market)->[Record] {
         m.records.filter{r in r.seller==m.current && r.buyer != m.current && r.cancelled != true && !m.documents.contains{$0.reference==(r.askID ?? r.id)}}
     }
-    private static func draft(_ m:inout Market,seller:Int,buyer:Int,reference:String,ask:String?,category:String?,lines:[BillLine],today:Int,sample:Bool=false)->String? {
+    private static func draft(_ m:inout Market,seller:Int,buyer:Int,reference:String,ask:String?,category:String?,lines:[BillLine],today:Int,sample:Bool=false,branch:String?=nil)->String? {
         guard seller != buyer,m.members.indices.contains(seller),m.members.indices.contains(buyer),!lines.isEmpty else{return nil}
         if let existing=m.documents.first(where:{$0.reference==reference && $0.seller==seller}) {return existing.id}
         let provider=m.members[seller],profile=provider.profile.billing
         var bill=Bill(seller:seller,buyer:buyer,reference:reference,ask:ask,category:category,vendor:BillingParty(provider),customer:BillingParty(m.members[buyer]),kind:profile.qualified ? .invoice:.receipt,lines:lines,created:today,french:profile.french,terms:profile.terms)
         if !profile.qualified {bill.vendor.tin=""}
+        bill.branch=branch
         bill.sample=sample
         m.documents.insert(bill,at:0)
         return bill.id
@@ -180,7 +182,7 @@ enum InvoiceService {
         let viewer=m.current
         defer{m.current=viewer}
         m.current=o.seller
-        guard let id=draft(&m,seller:o.seller,buyer:o.buyer,reference:o.reference,ask:o.ask,category:o.category,lines:o.lines,today:day,sample:o.sample),
+        guard let id=draft(&m,seller:o.seller,buyer:o.buyer,reference:o.reference,ask:o.ask,category:o.category,lines:o.lines,today:day,sample:o.sample,branch:o.walletShop),
               issue(&m,id,method:o.payment.method.billing,today:day) else{return nil}
         if o.total>0 && !pay(&m,id,amount:o.total,method:o.payment.method.billing,today:day){return nil}
         return id
@@ -196,15 +198,17 @@ enum InvoiceService {
     }
     private static func stamp(_ m:Market,_ bill:inout Bill,_ day:Int) {
         let serial=(m.documents.filter{$0.seller==bill.seller && $0.kind==bill.kind}.compactMap{$0.serial}.max() ?? 0)+1
-        let shop=String(format:"S%04d",bill.seller+1)
+        let shop=ShopService.code(m,bill.seller,bill.branch ?? WalletService.primary)
         bill.serial=serial;bill.issued=day
         bill.number="HAFI-\(shop)-\(bill.kind.rawValue)-\(Days.parts(day).year)-"+String(format:"%06d",serial)
     }
     static func refreshed(_ m:Market,_ bill:Bill)->Bill {
         guard bill.issued==nil else{return bill}
         var copy=bill
-        let profile=m.members[bill.seller].profile.billing
-        copy.vendor=BillingParty(m.members[bill.seller]);copy.customer=BillingParty(m.members[bill.buyer])
+        var vendor=m.members[bill.seller]
+        vendor.profile=ShopService.provider(m,bill.seller,bill.branch ?? WalletService.primary)
+        let profile=vendor.profile.billing
+        copy.vendor=BillingParty(vendor);copy.customer=BillingParty(m.members[bill.buyer])
         copy.kind=profile.qualified ? .invoice:.receipt
         if !profile.qualified {copy.vendor.tin=""}
         copy.french=profile.french;copy.terms=profile.terms

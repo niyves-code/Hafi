@@ -47,7 +47,16 @@ precondition(m.purchases.isEmpty && m.me.fullName=="A B C")
 var item=Listing(name:"Cut",summary:"Hair",details:"Cut",price:1000,rate:1850)
 precondition(item.tax==185 && item.total==1185 && Listing.parseRate("18.50")==1850)
 m.save(item);item.enabled=false;m.save(item)
+func publishShop(_ m:inout Market) {
+    var d=ShopService.get(m,m.current)
+    d.billing.phone=m.me.account.phone;d.billing.address="Kinama"
+    d["category"]="Goods";d["fee"]="0";d.status=0;d.days=Array(0..<7)
+    d.holder=m.me.fullName;d.logo=Attachment(file:"test.jpg",hint:"")
+    precondition(ShopService.save(&m,key:WalletService.primary,details:d,number:m.me.account.phone)==nil)
+}
 let owner=m.current
+precondition(!ShopService.open(m,owner))
+publishShop(&m)
 precondition(m.shop.listings.count==1)
 precondition(m.login(Market.email,testToken))
 precondition(!m.visible.contains{$0.1.id==item.id})
@@ -208,6 +217,7 @@ var direct=Market()
 let customer=direct.current
 precondition(direct.register("25755550201","fixture",["Test","","Shop"]))
 let merchant=direct.current
+publishShop(&direct)
 direct.save(Listing(name:"Electrician visit",summary:"Outlet repair",details:"Wiring diagnostics",price:12000))
 direct.current=customer
 direct.askAgain(merchant)
@@ -609,4 +619,34 @@ do {
     precondition(W.amount(order)>0 && W.balance(m,shop:branch).available==opening.available+order.total-W.amount(order))
     precondition(W.balance(m,shop:W.primary).owed==debt)
     print("Multi-shop checkout, payout attribution and debt isolation passed.")
+}
+
+do {
+    var m=Market()
+    m.installOrderSamples()
+    let key=WalletService.primary
+    precondition(!AccountService.blockers(m).isEmpty && m.me.account.verified)
+    precondition(ShopService.open(m,0) && !ShopService.open(m,0,"studio"))
+    precondition(AccountService.deactivate(&m,word:"DELETE",proof:m.me.verifier,otp:"",reason:"") != nil)
+    var d=ShopService.get(m,0)
+    d.billing.tin="DEMO-CHANGE";d.billing.vat.toggle()
+    precondition(ShopService.save(&m,key:key,details:d,number:"25700012345") != nil)
+    precondition(ShopService.save(&m,key:key,details:d,number:"25700012345",otp:Market.otp)==nil)
+    let saved=ShopService.get(m,0)
+    precondition(saved.audit.count==3 && saved.lastFour=="2345" && !ShopService.summary(m,0,key).joined().contains(d.billing.tin))
+    precondition(m.register("25700012222",UUID().uuidString,["Clean","","Test"]))
+    let id=m.current,proof=m.me.verifier,next=UUID().uuidString
+    precondition(AccountService.change(&m,current:next,new:next,confirm:next,valid:true) != nil)
+    precondition(AccountService.change(&m,current:proof,new:next,confirm:next,valid:true)==nil)
+    precondition(AccountService.setPhone(&m,"25700013333",otp:Market.otp)==nil)
+    precondition(!m.login("25700012222",next) && m.login("25700013333",next))
+    publishShop(&m)
+    for day in [1,10] {
+        precondition(AccountService.deactivate(&m,word:"DELETE",proof:next,otp:"",reason:"",today:day)==nil)
+        precondition(!ShopService.open(m,id))
+        if day==1 {precondition(AccountService.restore(&m,today:2) && ShopService.open(m,id))}
+    }
+    AccountService.purge(&m,today:10+ProfileConfig.graceDays)
+    precondition(m.me.erased==true && m.me.verifier.isEmpty && !m.login("25700013333",next))
+    print("Profile, audit, payout protection, blockers, credentials, grace and expiry passed.")
 }

@@ -159,10 +159,11 @@ enum BookingCalendar {
     }
     static func slots(_ m:Market,_ o:Trade,offset:Int=0,now:Double=OrderService.now)->[Int] {
         let first=OrderService.day(now)+offset
-        let profile=m.members[o.seller].profile,blocked=m.blockedHours(o.seller)
+        let profile=ShopService.provider(m,o.seller,o.shopKey),blocked=m.blockedHours(o.seller)
+        let info=ShopService.get(m,o.seller,o.shopKey)
         var available=[Int]()
         for day in first..<(first+OrderConfig.bookingDays) {
-            for hour in OrderConfig.hours {
+            for hour in (Int(info["start"]) ?? 8)..<(Int(info["end"]) ?? 19) {
                 let start=day*24+hour
                 guard Double(start*3600-7200)>now else{continue}
                 var end=start+1
@@ -171,6 +172,7 @@ enum BookingCalendar {
                           r.line("",start:start,count:o.units) != nil else{continue}
                     end=until
                 }
+                if o.duration?.unit == .hour && hour+end-start>(Int(info["end"]) ?? 19){continue}
                 if free(start..<end,provider:profile,busy:blocked){available.append(start)}
             }
         }

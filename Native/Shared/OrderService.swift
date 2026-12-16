@@ -82,7 +82,7 @@ enum OrderService {
     static func riders(_ m:Market,_ seller:Int)->[Int] {
         m.members.indices.filter{i in
             let p=m.members[i].profile
-            return i != seller && i != m.current && p.rideFee != nil && !(p.vehicle ?? "").isEmpty &&
+            return ShopService.open(m,i) && i != seller && i != m.current && p.rideFee != nil && !(p.vehicle ?? "").isEmpty &&
                 p.listings.contains{$0.service && $0.enabled && $0.available && AIService.category($0.name)=="Transport"}
         }
     }
@@ -123,8 +123,11 @@ enum OrderService {
         if let service {o.walletShop=item(m,seller,service)?.walletShop}
         else {o.walletShop=branchID}
         o.category=AIService.category(o.title)
-        o.delivery=o.service ? .visit:.pickup
-        o.pickup=BillingParty(m.members[seller]).address
+        let info=ShopService.get(m,seller,o.shopKey)
+        o.delivery=o.service ? .visit:(info.delivery.contains(.pickup) ? .pickup:info.delivery.first ?? .pickup)
+        if o.delivery == .seller {o.fee=info.fee}
+        if o.delivery == .rider {o.rider=riders(m,seller).first;o.fee=o.rider.flatMap{m.members[$0].profile.rideFee} ?? 0}
+        o.pickup=info.billing.address
         return o
     }
     static func acceptOffer(_ m:inout Market,request:Int,quote:Int,lines:[BillLine],listing:Listing?)->Bool {
@@ -208,20 +211,24 @@ enum OrderService {
             }else if clean.duration != nil {return "Choose a duration."}
             guard clean.products==o.products else{return "Price changed. Review checkout again."}
         }
+        let shopInfo=ShopService.get(m,o.seller,o.shopKey)
+        guard ShopService.open(m,o.seller,o.shopKey) else{return "This shop is not accepting orders."}
+        if o.itemsTotal < (Int(shopInfo["minimum"]) ?? 0){return "This order is below the shop minimum."}
+        if !o.service && !shopInfo.delivery.contains(o.delivery){return "Choose a delivery method offered by this shop."}
         guard available(m,o) else{return "Stock or price changed. Check the listing."}
         if o.service {
             if let rate=o.duration,let id=o.listingIDs.first,item(m,o.seller,id)?.activeRates.contains(rate) != true {return "This duration is no longer available."}
             guard o.delivery == .visit,let slot=o.slot,slot>=day(now)*24,slot<OrderConfig.lastDay*24,
                   BookingCalendar.slots(m,o,offset:slot/24-day(now),now:now).contains(slot) else{return "Select a time available for the whole booking."}
         } else if o.delivery == .visit {return "Choose a delivery method."}
-        o.pickup=BillingParty(m.members[o.seller]).address
+        o.pickup=shopInfo.billing.address.isEmpty ? BillingParty(m.members[o.seller]).address:shopInfo.billing.address
         if o.delivery == .pickup {o.address=o.pickup}
         guard !o.address.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return "Provide a delivery or service address."}
         if o.delivery == .rider {
             guard let rider=o.rider,riders(m,o.seller).contains(rider),o.fee==m.members[rider].profile.rideFee else{return "Choose an available rider."}
         }else{
             o.rider=nil
-            guard o.fee==(o.delivery == .seller ? m.members[o.seller].profile.deliveryFee ?? 0:0) else{return "Delivery price changed."}
+            guard o.fee==(o.delivery == .seller ? shopInfo.fee:0) else{return "Delivery price changed."}
         }
         o.payment.commissionRate=WalletService.rate(o)
         if let reason=PaymentService.authorize(&o,approved:approved){return reason}

@@ -201,7 +201,7 @@ extension Market {
 extension Market {
     // App preview fixtures use the same transitions as a real checkout.
     mutating func installOrderSamples(now:Double=OrderService.now) {
-        defer{installDurationSamples();installWalletSamples(now)}
+        defer{installDurationSamples();installWalletSamples(now);installProfiles()}
         guard seedVersion==5, members.first?.identity==Self.email else{return}
         let ids=[0]+members.indices.filter{members[$0].identity.isEmpty}
         guard ids.count>=13 else{return}
@@ -360,5 +360,42 @@ extension Market {
         sample(&self,"GH-104","Tap set",35000,.lumi,prior+250000,refund:true)
         sample(&self,"GH-105","Solar lamp kit",85000,.eco,now-2400)
         sample(&self,"KN-201","Bathroom fittings",170000,.cash,now-1,primary:true)
+    }
+}
+
+extension Market {
+    private mutating func installProfiles(){
+        guard seedVersion==8 else{return}
+        let user=current
+        defer{current=user;seedVersion=9}
+        for id in members.indices where id==0 || members[id].identity.isEmpty {
+            current=id
+            if id==0 {me.branches?.append(WalletService.Shop(id:"studio",name:"Kinama Studio"))}
+            var a=me.account
+            a.phone=Market.identity(shop.billing.phone);a.verified=Market.phoneOK(a.phone)
+            a.joined=Days.start(Days.today,-18)
+            a.banner=Attachment(file:"seed-user-landscape",hint:"")
+            me.details=a
+            if shop.avatar==nil {shop.avatar=Attachment(file:"seed-portrait",hint:"")}
+            me.shops=[:]
+            for branch in WalletService.shops(self) {
+                var d=ShopService.get(self,id,branch.id)
+                d["name"]=branch.name;d["short"]=String(branch.name.prefix(14))
+                d["category"]=AIService.category(shop.listings.first?.name ?? "Goods")
+                d["sub"]=shop.listings.first?.name ?? "Local supply"
+                d["summary"]="Local service in "+shop.area
+                d["description"]="Visit our workshop or request a quote for delivery in Bujumbura."
+                d.languages=[1,3];d["year"]="2023"
+                d.billing=shop.billing;d["whatsapp"]=d.billing.phone
+                d["email"]="office@example.invalid";d["serviceArea"]="5 km around "+shop.area
+                d["pin"]="-3.382, 29.364";d["response"]="20 minutes";d["lead"]="1 day"
+                d["fee"]=String(shop.deliveryFee ?? 0);d["minimum"]="0"
+                d.business=true;d["registration"]="DEMO-"+String(id+1);d.holder=me.fullName
+                d.logo=Attachment(file:"seed-store",hint:"");d.banner=Attachment(file:"seed-shop-landscape",hint:"")
+                d.lastFour=String(format:"%04d",1000+id);d.status=0
+                if branch.id=="studio"{d.logo=nil;d.lastFour="";d.holder="";d.status=1}
+                me.shops?[branch.id]=d
+            }
+        }
     }
 }

@@ -99,8 +99,10 @@ struct OrderFlow:Codable {
             guard var o=checkout else{return}
             let couriers=OrderService.riders(m,o.seller)
             if a=="delivery" {
-                o.delivery=[Delivery.pickup,.seller,.rider][i];o.rider=nil
-                o.fee=o.delivery == .seller ? m.members[o.seller].profile.deliveryFee ?? 0:0
+                let methods=ShopService.get(m,o.seller,o.shopKey).delivery.filter{$0 != .rider || !couriers.isEmpty}
+                guard methods.indices.contains(i) else{return}
+                o.delivery=methods[i];o.rider=nil
+                o.fee=o.delivery == .seller ? ShopService.get(m,o.seller,o.shopKey).fee:0
                 if o.delivery == .rider {o.rider=couriers.first}
                 if !PaymentService.options(o.delivery).contains(o.payment.method){o.payment.method = .lumi}
             }
@@ -237,8 +239,10 @@ struct OrderFlow:Codable {
             }else{
                 let couriers=OrderService.riders(m,o.seller)
                 let rates=couriers.compactMap{m.members[$0].profile.rideFee}
-                let choices=["Buyer picks up · Free","Seller delivers · "+money(p.deliveryFee ?? 0)]+(rates.min().map{["Hafi rider · From "+money($0)]} ?? [])
-                picker("Delivery","delivery",choices,[Delivery.pickup,.seller,.rider].firstIndex(of:o.delivery) ?? 0)
+                let shop=ShopService.get(m,o.seller,o.shopKey)
+                let methods=shop.delivery.filter{$0 != .rider || !rates.isEmpty}
+                let choices=methods.map{$0 == .pickup ? "Buyer picks up · Free":$0 == .seller ? "Seller delivers · "+money(shop.fee):"Hafi rider · From "+money(rates.min() ?? 0)}
+                if !choices.isEmpty {picker("Delivery","delivery",choices,methods.firstIndex(of:o.delivery) ?? 0)}
                 if o.delivery == .rider {
                     picker("Transport provider","rider",couriers.map{let r=m.members[$0].profile;return r.name+" · "+(r.vehicle ?? "")+" · "+money(r.rideFee ?? 0)},couriers.firstIndex(of:o.rider ?? -1) ?? 0)
                 }

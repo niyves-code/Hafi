@@ -101,6 +101,7 @@ struct Member: Codable, Equatable {
     var bookmarks:Set<Int>?, favorites:Set<Int>?
     var notifications = true
     var branches:[WalletService.Shop]?
+    var details:AccountInfo?,shops:[String:ShopDetails]?,erased:Bool?
     var initials:String {
         [first,last].compactMap { name in
             name.trimmingCharacters(in:.whitespacesAndNewlines).first.map { String($0).uppercased() }
@@ -152,7 +153,7 @@ struct Market: Codable, Equatable {
     var purchases:[Record] {records.filter{$0.buyer==current}}
     var visible:[(Int,Listing)] {
         members.indices.flatMap { i in
-            members[i].profile.listings.filter{$0.enabled}.map{(i,$0)}
+            members[i].profile.listings.filter{$0.enabled && members[i].active && (i==current || ShopService.open(self,i,$0.walletShop ?? WalletService.primary))}.map{(i,$0)}
         }
     }
     init(old:Desk?=nil, today:Int=Days.today) {
@@ -168,16 +169,15 @@ struct Market: Codable, Equatable {
     }
     static func phoneOK(_ s:String)->Bool { (7...15).contains(s.count) && s.allSatisfy{$0.isNumber} }
     mutating func login(_ id:String,_ token:String)->Bool {
-        guard !id.isEmpty,!token.isEmpty,let i=members.firstIndex(where:{$0.identity==id && $0.verifier==token}) else{return false}
-        current=i; desk.page="ask";desk.warning=""
-        return true
+        AccountService.login(&self,id,token)
     }
     mutating func register(_ phone:String,_ token:String,_ names:[String])->Bool {
         let clean=names.map{$0.trimmingCharacters(in:.whitespacesAndNewlines)}
-        guard Self.phoneOK(phone),!token.isEmpty,!members.contains(where:{$0.identity==phone}),
+        guard Self.phoneOK(phone),!token.isEmpty,AccountService.lookup(self,phone)==nil,
               clean.count==3,!clean[0].isEmpty,!clean[2].isEmpty else{return false}
         current=members.count
         members.append(Member(identity:phone,verifier:token,first:clean[0],middle:clean[1],last:clean[2],profile:Provider(name:clean[0]+"’s shop",area:"Kinama",opened:Days.today)))
+        me.details=me.account;me.shops=[:]
         return true
     }
     func reserved(_ listing:String,seller:Int?=nil)->Int {

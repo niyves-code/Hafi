@@ -9,12 +9,15 @@ enum NotificationService {
     static func publish(_ m:inout Market,_ o:Trade,_ event:OrderEvent) {
         let recipients=Set([o.buyer,o.seller,o.rider].compactMap{$0})
         for user in recipients {
+            let paid=[OrderStage.paid,.refunded].contains(event.stage)
+            guard m.members[user].account.alerts[paid ? 3:0] else{continue}
             let text=o.number+" · "+event.title+" · "+o.title
             let notice=OrderNotice(user:user,order:o.id,time:event.time,message:text,sms:OrderConfig.reminderSteps.contains(event.stage))
             m.orderNotices.insert(notice,at:0)
         }
     }
     static func commissionReminder(_ m:inout Market,_ o:Trade,_ time:Double,_ owed:Int) {
+        guard m.members[o.seller].account.alerts[3] else{return}
         let message="Cash commission · "+WalletService.money(owed)+" of "+WalletService.money(OrderConfig.cashDebtLimit)+". Settle in Seller Wallet to keep accepting cash."
         m.orderNotices.insert(OrderNotice(user:o.seller,order:o.id,time:time,message:message,sms:false),at:0)
     }

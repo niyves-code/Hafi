@@ -50,10 +50,10 @@ enum ChatService {
     }
     static func roomList(_ m:Market,query:String="")->[Room] {
         var result=[Room]()
-        for (buyer,user) in m.members.enumerated(){
+        for (buyer,user) in m.members.enumerated() where user.active {
             for (order,r) in user.desk.orders.enumerated(){
                 for (index,q) in r.quotes.enumerated(){
-                    guard let id=q.thread,let seller=q.seller,m.members.indices.contains(seller),
+                    guard let id=q.thread,let seller=q.seller,m.members.indices.contains(seller),m.members[seller].active,
                           buyer==m.current || seller==m.current else{continue}
                     let buying=buyer==m.current,peer=buying ? seller:buyer
                     let profile=m.members[peer].profile
@@ -135,8 +135,8 @@ enum ChatService {
     }
     static func nearby(_ m:Market,filter:NearbyFilters=NearbyFilters())->[Nearby] {
         var result=[Nearby]()
-        for (buyer,user) in m.members.enumerated() where buyer != m.current && !blocked(m,buyer) {
-            for r in user.desk.orders where r.pending && (r.direct==nil || r.direct==m.current) {
+        for (buyer,user) in m.members.enumerated() where user.active && buyer != m.current && !blocked(m,buyer) {
+            for r in user.desk.orders where r.pending && r.orderOnly != true && (r.direct==nil || r.direct==m.current) {
                 guard let key=r.key else{continue}
                 let area=district(r,user)
                 let km=r.distance ?? (area==m.shop.area ? 0.8:4.0)
@@ -149,7 +149,7 @@ enum ChatService {
     }
     static func respond(_ m:inout Market,_ card:Nearby,price:Int,slot:String,text:String)->String? {
         let message=text.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard card.buyer != m.current, (1...999999999).contains(price),!message.isEmpty,
+        guard m.members[card.buyer].active,m.me.active,card.buyer != m.current, (1...999999999).contains(price),!message.isEmpty,
               slots(m.shop).contains(slot),!blocked(m,card.buyer),
               let i=m.members[card.buyer].desk.orders.firstIndex(where:{$0.key==card.id}) else{return nil}
         let r=m.members[card.buyer].desk.orders[i]
