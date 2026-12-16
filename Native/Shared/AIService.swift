@@ -2,6 +2,7 @@ import Foundation
 
 struct Attachment:Codable,Equatable {
     var file:String, hint:String
+    var itemKey: String?
 }
 
 struct AskDraft:Codable,Equatable {
@@ -10,10 +11,17 @@ struct AskDraft:Codable,Equatable {
     var photos=[Attachment]()
     var manual=Set<String>(), suggested=Set<String>()
     var question="",answer="", reviewed=""
+    var needsArea: Bool?
+    var itemKey: String?
+    var unit: String?
     var target:Int? {didSet{if target != oldValue {targetShop=nil}}}
     var targetShop:String?
     var query:String {text+" "+answer}
-    var fingerprint:String {query+photos.map{$0.file}.joined()}
+    var productQuery: String {
+        let typed = AIService.redacted(query)
+        return typed.isEmpty ? itemKey ?? "" : typed
+    }
+    var fingerprint: String { AIService.redacted(query) + photos.map { $0.file }.joined() }
     var count:Int {min(9999,max(1,Int(quantity) ?? 1))}
     var budget:String {
         let money=Desk().money
@@ -28,7 +36,10 @@ struct AskDraft:Codable,Equatable {
     }
     func label(_ key:String)->String {suggested.contains(key) ? key+" · AI suggested":key}
     var problem:String? {
-        if text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{return "Describe a good or service first."}
+        if !question.isEmpty { return question }
+        if (itemKey ?? "").isEmpty && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Describe a good or service first."
+        }
         if !quantity.isEmpty && !(1...9999).contains(Int(quantity) ?? 0) {return "Enter a quantity from 1 to 9,999."}
         for v in [low,high] where !v.isEmpty {
             if !(0...999999999).contains(Int(v) ?? -1){return "Use whole BIF amounts up to 999,999,999."}
@@ -51,32 +62,52 @@ enum AIService {
         ("Mechanic","mechanic mechanics garage brake engine moteur panne mecanicien frein injini gari imodoka umukanishi"),
         ("Transport","transport moto taxi ride rides boda bodaboda bus delivery trip livraison course trajet usafiri safari pikipiki usafirishaji itike urugendo imoto gutwara"),
         ("Building materials","cement ciment sima saruji pvc bricks sand sable matofali amatafari isima"),
-        ("Groceries","food rice beans flour milk eggs riz haricots lait farine chakula mchele maharage unga umuceri ibiharage amata ifu"),
+        (
+            "Groceries",
+            "food rice beans flour milk eggs riz haricots lait farine chakula mchele maharage unga umuceri ibiharage amata ifu maziwa oeufs amagi mayai mango mangoes mangue mangues maembe imyembe"
+        ),
         ("Beauty","hair salon braiding braids haircut coiffure tresses cheveux nywele imishatsi"),
         ("Equipment","equipment mixer équipement materiel vifaa"),
         ("Cleaning","cleaner cleaning nettoyage ménage menage usafi isuku"),
-        ("Other","")]
+        ("Other", ""),
+    ]
     static let categories=groups.map{$0.0}
     static func clean(_ s:String)->String {
         String(s.lowercased().folding(options:.diacriticInsensitive,locale:Locale(identifier:"en_US_POSIX")).map{$0.isLetter || $0.isNumber ? $0:" "}).split(separator:" ").joined(separator:" ")
     }
-    static func category(_ s:String)->String {
-        let tokens=Set(clean(s).split(separator:" "))
-        if !tokens.isDisjoint(with:["mechanic","mechanics","garage","mecanicien","umukanishi","engine","injini","brake","panne"]){return "Mechanic"}
-        if !tokens.isDisjoint(with:["motorbike","moto","car","pikipiki","bagari","voiture","motorcycle"]),!tokens.isDisjoint(with:["fix","repair","fundi","reparer","kutengeneza","gukora"]){return "Mechanic"}
-        if tokens.contains("car") && tokens.contains("rental"){return "Transport"}
-        if tokens.contains("pvc"){return "Building materials"}
-        if !tokens.isDisjoint(with:["umeme","socket","prise","electricien","umuriro"]){return "Electrical"}
-        if !tokens.isDisjoint(with:["taxi","ride","transport","usafiri","gutwara"]){return "Transport"}
-        return groups.first{!tokens.isDisjoint(with:$0.1.split(separator:" "))}?.0 ?? "Other"
+    static func category(_ s: String) -> String {
+        let tokens = Set(clean(s).split(separator: " "))
+        if !tokens.isDisjoint(with: [
+            "mechanic", "mechanics", "garage", "mecanicien", "umukanishi", "engine", "injini", "brake", "panne",
+        ]) {
+            return "Mechanic"
+        }
+        if !tokens.isDisjoint(with: ["motorbike", "moto", "car", "pikipiki", "bagari", "voiture", "motorcycle"]),
+            !tokens.isDisjoint(with: ["fix", "repair", "fundi", "reparer", "kutengeneza", "gukora"])
+        {
+            return "Mechanic"
+        }
+        if tokens.contains("car") && tokens.contains("rental") { return "Transport" }
+        if tokens.contains("pvc") { return "Building materials" }
+        if !tokens.isDisjoint(with: ["umeme", "socket", "prise", "electricien", "umuriro"]) { return "Electrical" }
+        if !tokens.isDisjoint(with: ["taxi", "ride", "transport", "usafiri", "gutwara"]) { return "Transport" }
+        return groups.first { !tokens.isDisjoint(with: $0.1.split(separator: " ")) }?.0 ?? "Other"
     }
     // Don't price a different product just because the shop sells both.
     static func compatible(_ query:String,with listing:String,category:String)->Bool {
         let families:[String]
         switch category {
-        case "Groceries":families=["rice riz umuceri mchele","beans ibiharage haricots maharage","milk lait amata maziwa","flour farine ifu unga","eggs oeufs amagi mayai"]
+        case "Groceries":
+            families = [
+                "rice riz umuceri mchele", "beans ibiharage haricots maharage", "milk lait amata maziwa",
+                "flour farine ifu unga", "eggs oeufs amagi mayai", "mango mangoes mangue mangues maembe imyembe",
+            ]
         case "Building materials":families=["cement ciment sima saruji isima","pvc","bricks matofali amatafari","sand sable"]
-        case "Mobile & data":families=["airtime credit recharge unites salio vocha amayunite amaunite","data internet bundle bundles forfait kifurushi vifurushi megas interineti"]
+        case "Mobile & data":
+            families = [
+                "airtime credit recharge unites salio vocha amayunite amaunite",
+                "data internet bundle bundles forfait kifurushi vifurushi megas interineti",
+            ]
         case "Transport":families=["taxi car voiture","moto motorbike boda pikipiki","bus"]
         default:return true
         }
@@ -89,48 +120,95 @@ enum AIService {
     static func imageHint(_ name:String,red:Int,green:Int,blue:Int)->String {
         let clue=category(name)
         if clue != "Other" {return clue}
-        if green>red+15 && green>blue+15 {return "Groceries"}
-        if blue>red+25 {return "Plumbing"}
-        return red+green+blue<220 ? "Phone repair":"Electrical"
+        if green > red + 60 && green > blue + 60 { return "Groceries" }
+        if blue > red + 60 && blue > green + 60 { return "Plumbing" }
+        return "Other"
     }
-    static func suggest(_ d:inout AskDraft) {
-        let s=clean(d.query), words=s.split(separator:" ").map(String.init)
-        let raw=category(s)
-        let hint=d.photos.map{$0.hint}.first{$0 != "Other"}
-        let category=raw=="Other" ? hint ?? raw:raw
-        let areas=["Kinama","Kamenge","Asiatique","Ngagara","Mutanga","Bwiza","Kanyosha","Rohero","Buyenzi","Musaga","Cibitoke","Bujumbura","Gihosha","Kigobe","Nyakabiga"]
-        let place=areas.first{words.contains($0.lowercased())}
-        let counts=["one":1,"two":2,"three":3,"four":4,"five":5,"un":1,"une":1,"deux":2,"trois":3,"quatre":4,"cinq":5,"moja":1,"mbili":2,"mawili":2,"tatu":3,"nne":4,"zibiri":2,"bibiri":2,"ibiri":2,"zitatu":3,"bitatu":3,"rimwe":1]
-        var qty=""
-        for (i,w) in words.enumerated(){
-            if let n=Int(w) ?? counts[w],(1...9999).contains(n) {
-                if i+1<words.count && ["mm","cm","bif","fbu","gb","mb","inch"].contains(words[i+1]){continue}
-                if ["un","une","one"].contains(w),words.contains(where:{(Int($0) ?? 0)>0}){continue}
-                qty=String(n);break
-            }
+
+    static func photo(file: String, name: String, red: Int, green: Int, blue: Int) -> Attachment {
+        let category = imageHint(name, red: red, green: green, blue: blue)
+        // Palette is only a category hint. A file clue identifies a specific item.
+        return Attachment(file: file, hint: category, itemKey: LocalAIProvider.item(in: name))
+    }
+
+    static func redacted(_ text: String) -> String {
+        text.replacingOccurrences(
+            of: #"[-+]?\d{1,2}\.\d+\s*[,; ]\s*[-+]?\d{1,3}\.\d+"#, with: "",
+            options: .regularExpression
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // GPS is rounded on device before it ever reaches a draft or the renderer.
+    static func coarseArea(_ latitude: Double, _ longitude: Double) -> String {
+        String(format: "%.2f, %.2f", locale: Locale(identifier: "en_US_POSIX"), latitude, longitude)
+    }
+
+    static func publicArea(_ value: String) -> String {
+        let parts = value.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        if parts.count == 2, (-90...90).contains(parts[0]), (-180...180).contains(parts[1]) {
+            return coarseArea(parts[0], parts[1])
         }
-        let timing=[["now","urgent","maintenant","vite","sasa","haraka","ubu","vuba"],["today","aujourd hui","leo","uno musi","uyu musi","uno munsi","uyu munsi"],["this week","cette semaine","wiki hii","iyi ndwi","ino ndwi"]]
-        let due=timing.firstIndex{list in list.contains{(" "+s+" ").contains(" "+$0+" ")}} ?? 3
-        d.suggested=[]
-        if !d.manual.contains("Category"){d.category=category;if category != "Other"{d.suggested.insert("Category")}}
-        if !d.manual.contains("Location"){d.address=place ?? "";if place != nil{d.suggested.insert("Location")}}
-        if !d.manual.contains("Quantity"){d.quantity=qty;if !qty.isEmpty{d.suggested.insert("Quantity")}}
-        if !d.manual.contains("Urgency"){d.urgency=due;if due != 3{d.suggested.insert("Urgency")}}
-        let lang=words.contains(where:{["besoin","cherche","je","une","forfait","credit","prise"].contains($0)}) ? 1 :
-            words.contains(where:{["nahitaji","nataka","simu","salio","leo","umeme"].contains($0)}) ? 2 :
-            words.contains(where:{["ndashaka","nkeneye","ubu","amayunite","umuyagankuba","umuceri"].contains($0)}) ? 3:d.language
-        let mobile=d.category=="Mobile & data" || (d.category=="Phone repair" && !words.contains(where:{["screen","repair","fix","ecran","kioo","broken","reparer"].contains($0)}))
-        let vague=(d.category=="Other" && words.count<6) || ["help","repair","fix","fundi","aide","service"].contains(s)
-        d.question=""
-        if !s.isEmpty && clean(d.answer).isEmpty {
-            if mobile && !words.contains(where:{["lumitel","econet","airtel","safaricom"].contains($0)}) {
-                d.question=["Airtime or data, and which network?","Crédit ou forfait, sur quel réseau ?","Salio au data, mtandao gani?","Amayunite canke internet, ku ruhe rubuga?"][lang]
-            } else if vague {
-                d.question=["What item or service do you need?","Quel produit ou service vous faut-il ?","Unahitaji bidhaa au huduma gani?","Ukeneye ikihe kidandazwa canke serivisi?"][lang]
-            }
+        return redacted(value)
+    }
+
+    static func suggest(_ d: inout AskDraft, provider: any AIProvider = LocalAIProvider()) {
+        let text = redacted(d.query)
+        // Migrate pre-suggestion drafts without overwriting a buyer-entered budget.
+        for (key, value) in [("Location", d.address), ("Minimum budget", d.low), ("Maximum budget", d.high)] {
+            if !value.isEmpty && !d.suggested.contains(key) { d.manual.insert(key) }
         }
-        if d.reviewed != d.fingerprint {d.target=nil}
-        d.reviewed=d.fingerprint
+        let photos = d.photos.map { AskInput.PhotoClue(category: $0.hint, item: $0.itemKey) }
+        var result = provider.understand(AskInput(text: text, photos: photos))
+        if result.category == "Other", let hint = d.photos.first(where: { $0.hint != "Other" }) {
+            result.category = hint.hint
+        }
+        d.itemKey = result.itemKey
+        d.unit = result.unit
+        d.suggested = []
+        func fill<T>(_ key: String, _ path: WritableKeyPath<AskDraft, T>, _ value: T, _ inferred: Bool) {
+            guard !d.manual.contains(key) else { return }
+            d[keyPath: path] = value
+            if inferred { d.suggested.insert(key) }
+        }
+        fill("Category", \.category, result.category, result.category != "Other")
+        fill("Quantity", \.quantity, result.quantity.map(String.init) ?? "", result.quantity != nil)
+        fill("Location", \.address, result.location ?? "", result.location != nil)
+        fill("Urgency", \.urgency, result.urgency, result.urgency != 3)
+        fill("Minimum budget", \.low, result.minimum.map(String.init) ?? "", result.minimum != nil)
+        fill("Maximum budget", \.high, result.maximum.map(String.init) ?? "", result.maximum != nil)
+        if !publicArea(d.address).isEmpty {
+            result.missing.removeAll { $0 == .neighbourhood }
+        } else if !result.missing.contains(.neighbourhood) {
+            result.missing.append(.neighbourhood)
+        }
+        if d.category != "Mobile & data" { result.missing.removeAll { $0 == .network } }
+        let words = Set(clean(text).split(separator: " "))
+        let language: Int
+        if !words.isDisjoint(with: ["besoin", "cherche", "je", "une", "forfait", "credit", "prise", "riz", "ciment"]) {
+            language = 1
+        } else if !words.isDisjoint(with: ["nahitaji", "nataka", "simu", "salio", "leo", "umeme", "mchele"]) {
+            language = 2
+        } else if !words.isDisjoint(with: ["ndashaka", "nkeneye", "ubu", "amayunite", "umuyagankuba", "umuceri"]) {
+            language = 3
+        } else {
+            language = languages.indices.contains(d.language) ? d.language : 0
+        }
+        d.needsArea = result.missing.first == .neighbourhood
+        switch result.missing.first {
+        case .item:
+            d.question =
+                [
+                    "What item or service do you need?", "Quel produit ou service vous faut-il ?",
+                    "Unahitaji bidhaa au huduma gani?", "Ukeneye ikihe kidandazwa canke serivisi?",
+                ][language]
+        case .network:
+            d.question = ["Which network?", "Quel réseau ?", "Mtandao gani?", "Ku ruhe rubuga?"][language]
+        case .neighbourhood:
+            d.question = ["Which neighbourhood?", "Quel quartier ?", "Mtaa gani?", "Mu kihe gisagara?"][language]
+        case nil: d.question = ""
+        }
+        if d.reviewed != d.fingerprint { d.target = nil }
+        d.reviewed = d.fingerprint
     }
     static func describe(_ item:Listing,area:String)->(String,String) {
         let name=item.name.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -170,12 +248,12 @@ struct Match {
 extension AIService {
     static func match(_ draft:AskDraft,offers:[(Int,Provider,Listing,Double)],history:[Record],asks:[Request],today:Int,market:Market)->[Match] {
         var result=[Match]()
-        let query=Set(clean(draft.query).split(separator:" ").filter{$0.count>=3})
+        let query = Set(clean(draft.productQuery).split(separator: " ").filter { $0.count >= 3 })
         let prior=history.filter{($0.category ?? category($0.item))==draft.category}
         for (seller,p,item,base) in offers where item.enabled {
             let common=query.intersection(clean(item.name).split(separator:" "))
             guard category(item.name)==draft.category, draft.category != "Other" || !common.isEmpty else{continue}
-            guard compatible(draft.query,with:item.name,category:draft.category) else{continue}
+            guard compatible(draft.productQuery, with: item.name, category: draft.category) else { continue }
             let duration=item.suggestedRate(draft.query,count:draft.count)
             if item.timed && duration==nil {continue}
             if draft.query.lowercased().contains("rental") && !item.name.lowercased().contains("rental"){continue}
@@ -243,19 +321,31 @@ extension Market {
         }.map{($0.0,ShopService.provider(self,$0.0,$0.1.walletShop ?? WalletService.primary),$0.1,score($0.0,$0.1,today))}
         return AIService.match(draft,offers:offers,history:purchases,asks:desk.orders.filter{$0.orderOnly != true},today:today,market:self)
     }
-    mutating func submit(_ draft:AskDraft) {
+    mutating func submit(_ input: AskDraft) {
+        var draft = input
+        AIService.suggest(&draft)
+        desk.draft = draft
         if draft.photos.count>5 {desk.warning="Choose up to five photos.";return}
-        if let problem=draft.problem {desk.warning=problem;return}
+        if let problem = draft.problem {
+            desk.warning = draft.question.isEmpty ? problem : ""
+            return
+        }
         let offers=matches(draft).filter{$0.days<7 && (draft.target==nil || draft.target==$0.quote.seller)}
         if draft.target != nil && offers.isEmpty {desk.warning="Provider unavailable. Review your matches.";return}
-        let name=draft.query.trimmingCharacters(in:.whitespacesAndNewlines)
-        let address=draft.address.trimmingCharacters(in:.whitespacesAndNewlines)
+        let description = AIService.redacted(draft.query)
+        let name = description.isEmpty ? (draft.itemKey ?? "").capitalized : description
+        let address = AIService.publicArea(draft.address)
         // Only fictional shops auto-respond. Account holders quote from Nearby Asks.
         let instant=offers.filter { match in
             guard let seller=match.quote.seller else{return false}
             return members[seller].identity.isEmpty
         }
-        let request=Request(part:name,amount:draft.count,area:address.isEmpty ? desk.zones[desk.area]:address,due:draft.urgency,quotes:instant.map{$0.quote},key:UUID().uuidString,posted:Date().timeIntervalSince1970,direct:draft.target,category:draft.category,date:Days.today,photos:draft.photos,budget:draft.budget,targetShop:draft.targetShop)
+        let request = Request(
+            part: name, amount: draft.count, area: address, due: draft.urgency, quotes: instant.map { $0.quote },
+            key: UUID().uuidString, posted: Date().timeIntervalSince1970, direct: draft.target,
+            category: draft.category, date: Days.today, photos: draft.photos, budget: draft.budget,
+            targetShop: draft.targetShop, itemKey: draft.itemKey, unit: draft.unit,
+            budgetLow: Int(draft.low), budgetHigh: Int(draft.high))
         desk.orders.insert(request,at:0)
         desk.savedDraft=nil
         if let language=desk.preferredLanguage{desk.draft.language=language}

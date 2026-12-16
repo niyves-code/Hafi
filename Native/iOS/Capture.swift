@@ -39,7 +39,7 @@ final class AskCapture:NSObject,ObservableObject,CLLocationManagerDelegate {
     }
     func locationManager(_ manager:CLLocationManager,didUpdateLocations locations:[CLLocation]) {
         guard let coord=locations.last?.coordinate else{finishLocation(nil);return}
-        finishLocation(String(format:"%.4f, %.4f",coord.latitude,coord.longitude))
+        finishLocation(AIService.coarseArea(coord.latitude, coord.longitude))
     }
     func locationManager(_ manager:CLLocationManager,didFailWithError error:Error){finishLocation(nil)}
     private func finishLocation(_ value:String?){
@@ -76,6 +76,10 @@ final class AskCapture:NSObject,ObservableObject,CLLocationManagerDelegate {
                         guard self.session==id else{return}
                         guard allowed else{self.message="Microphone access denied. Enable it in Settings or type your Ask.";return}
                         guard recognizer.isAvailable else{self.message="Speech unavailable. Type your Ask instead.";return}
+                        guard recognizer.supportsOnDeviceRecognition else {
+                            self.message = "Offline speech unavailable for this language. Type your Ask instead."
+                            return
+                        }
                         do {
                             let sound=AVAudioSession.sharedInstance()
                             try sound.setCategory(.record,mode:.measurement)
@@ -86,6 +90,7 @@ final class AskCapture:NSObject,ObservableObject,CLLocationManagerDelegate {
                                 self.message="No microphone available. Type your Ask instead.";return
                             }
                             let req=SFSpeechAudioBufferRecognitionRequest()
+                            req.requiresOnDeviceRecognition = true
                             req.shouldReportPartialResults=true
                             self.audio=req
                             node.installTap(onBus:0,bufferSize:1024,format:format){buf,_ in req.append(buf)}
@@ -100,7 +105,9 @@ final class AskCapture:NSObject,ObservableObject,CLLocationManagerDelegate {
                                     if error != nil || result?.isFinal==true {self.stop()}
                                 }
                             }
-                            DispatchQueue.main.asyncAfter(deadline:.now()+45){[weak self] in if let self, self.session==id {self.stop()}}
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self = self] in
+                                if let self, self.session == id { self.stop() }
+                            }
                         } catch {self.stop();self.message="Microphone unavailable. Type your Ask instead."}
                     }
                 }
@@ -127,7 +134,7 @@ extension Attachment {
             ctx?.interpolationQuality = .high
             ctx?.draw(cg,in:CGRect(x:0,y:0,width:1,height:1))
         }
-        return Attachment(file:file,hint:AIService.imageHint(name,red:Int(rgba[0]),green:Int(rgba[1]),blue:Int(rgba[2])))
+        return AIService.photo(file: file, name: name, red: Int(rgba[0]), green: Int(rgba[1]), blue: Int(rgba[2]))
     }
 }
 struct NativeCamera:UIViewControllerRepresentable {
@@ -145,6 +152,16 @@ struct NativeCamera:UIViewControllerRepresentable {
         let picker=UIImagePickerController();picker.sourceType = .camera;picker.delegate=context.coordinator;return picker
     }
     func updateUIViewController(_ uiViewController:UIImagePickerController,context:Context){}
+}
+
+private struct PickedPhoto: Transferable {
+    let data: Data
+    let name: String
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { file in
+            try PickedPhoto(data: Data(contentsOf: file.file), name: file.file.lastPathComponent)
+        }
+    }
 }
 
 struct Pictures:View {
@@ -192,8 +209,15 @@ struct Pictures:View {
             Task {
                 defer {loading=false;selection=[]}
                 for item in items.prefix(limit-photos.count) {
-                    if let data=try? await item.loadTransferable(type:Data.self),let image=UIImage(data:data),let p=try? Attachment.save(image),photos.count<limit {photos.append(p)}
-                    else {issue="Couldn’t load a photo. Please choose another."}
+                        if let picked = try? await item.loadTransferable(type: PickedPhoto.self),
+                            let image = UIImage(data: picked.data),
+                            let p = try? Attachment.save(image, name: picked.name),
+                            photos.count < limit
+                        {
+                            photos.append(p)
+                        } else {
+                            issue = "Couldn’t load a photo. Please choose another."
+                        }
                 }
             }
         }

@@ -289,7 +289,14 @@ final class NavigationTests: XCTestCase {
         capture("AskHome")
         input.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:4))
-        input.typeText("Fix 2 sockets in Kinama today")
+        input.typeText("Fix 2 sockets in Kinama today under 50 000 FBu")
+        let maximum = app.textFields["askMaximum"]
+        XCTAssertTrue(
+            XCTWaiter.wait(
+                for: [
+                    XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "50000"), object: maximum)
+                ],
+                timeout: 5) == .completed)
         capture("Typed")
         app.buttons["Done"].firstMatch.tap()
         for _ in 0..<3 {

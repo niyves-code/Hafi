@@ -143,11 +143,37 @@ import Foundation
             let data=try JSONSerialization.data(withJSONObject:response["state"]!)
             return try JSONDecoder().decode(Desk.self,from:data)
         }
+        // Clear the earlier Ask Again text before comparing dictation (append) to typing (replace).
+        try step("interpret", 0, ["askText": "", "answer": ""])
+        let askStart = state
+        for request in [
+            "2 bags of rice in Kinama today under 15000 FBu",
+            "Deux sacs de riz à Kinama aujourd’hui, maximum 15000 BIF",
+            "Nahitaji mifuko miwili ya mchele Kinama leo, bajeti 15000",
+            "Nkeneye imifuko ibiri y’umuceri i Kinama uyu musi, 15000 FBu",
+        ] {
+            let spoken = try desk(step("dictated", 0, ["result": request]))
+            state = askStart
+            let typed = try desk(step("interpret", 0, ["askText": request]))
+            precondition(typed.draft == spoken.draft && typed.draft.high == "15000")
+            state = askStart
+            let single = try desk(step("submit", 0, ["askText": request]))
+            precondition(single.orders.count == typed.orders.count + 1 && single.page == "offers")
+            precondition(single.selected?.budgetHigh == 15000 && single.selected?.unit == "bag")
+            state = askStart
+        }
+        let unclear = try desk(step("attached", 0, ["result": "test.jpg"]))
+        precondition(!unclear.draft.question.isEmpty)
+        state = askStart
+        try step("attached", 0, ["result": "test.jpg", "nameHint": "rice.png"])
+        let photoOnly = try desk(step("submit", 0, ["address": "Kinama"]))
+        precondition(photoOnly.selected?.itemKey == "rice" && photoOnly.page == "offers")
+        state = askStart
         let voice=try desk(step("dictated",0,["result":"Nahitaji fundi wa umeme leo"]))
         precondition(voice.draft.category=="Electrical" && voice.draft.urgency==1)
         try step("located",0,["result":"Kinama"])
         for i in 0...5 {try step("attached",0,["result":"test\(i).jpg","red":"200","green":"200","blue":"200"])}
-        let photos=try desk(step("review"))
+        let photos = try desk(step("interpret"))
         precondition(photos.draft.photos.count==5)
         let removed=try desk(step("removePhoto",0,["address":"Home","qty":"3","low":"2000","high":"90000"]))
         precondition(removed.draft.photos.count==4 && removed.draft.address=="Home")

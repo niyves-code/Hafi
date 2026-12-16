@@ -76,13 +76,18 @@ private struct Screen: Codable {
     var invoice:Record? {market.purchases.indices.contains(selected) ? market.purchases[selected]:nil}
     mutating func handleAsk(_ key:String,_ index:Int,_ inputs:[String:String])->Bool {
         var d=core.draft
-        let wasReviewed=d.reviewed
         if let text=inputs["askText"]{d.text=text}
         if let answer=inputs["answer"]{d.answer=answer}
         if let address=inputs["address"],address != d.address{d.address=address;d.edit("Location")}
         if let qty=inputs["qty"],qty != d.quantity{d.quantity=qty;d.edit("Quantity")}
-        if let value=inputs["low"]{d.low=value}
-        if let value=inputs["high"]{d.high=value}
+        if let value = inputs["low"], value != d.low {
+            d.low = value
+            d.edit("Minimum budget")
+        }
+        if let value = inputs["high"], value != d.high {
+            d.high = value
+            d.edit("Maximum budget")
+        }
         switch key {
         case "dictated":d.text=[d.text,inputs["result"] ?? ""].filter{!$0.isEmpty}.joined(separator:" ")
         case "located":d.address=inputs["result"] ?? "";d.edit("Location")
@@ -94,18 +99,27 @@ private struct Screen: Codable {
         case "target":d.target=d.target==index ? nil:index
         default:break
         }
-        AIService.suggest(&d)
-        core.draft=d;core.warning=""
-        if key=="submit" {
-            if wasReviewed != d.fingerprint && d.problem==nil {core.warning="Review the suggestions and tap Send Ask again."}
-            else {market.submit(d)}
+        core.warning = ""
+        if key == "submit" {
+            market.submit(d)
+        } else {
+            if !d.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !d.photos.isEmpty
+                || !d.reviewed.isEmpty
+            {
+                AIService.suggest(&d)
+            }
+            core.draft = d
         }
-        return ["review","dictated","located","attached","removePhoto","voiceLanguage","category","urgency","target","submit"].contains(key)
+        return [
+            "interpret", "dictated", "located", "attached", "removePhoto", "voiceLanguage", "category", "urgency",
+            "target", "submit",
+        ].contains(key)
     }
     func attachment(_ inputs:[String:String])->Attachment? {
         guard let file=inputs["result"],!file.contains("/") else{return nil}
-        let hint=AIService.imageHint(inputs["nameHint"] ?? "",red:Int(inputs["red"] ?? "") ?? 0,green:Int(inputs["green"] ?? "") ?? 0,blue:Int(inputs["blue"] ?? "") ?? 0)
-        return Attachment(file:file,hint:hint)
+        return AIService.photo(
+            file: file, name: inputs["nameHint"] ?? "", red: Int(inputs["red"] ?? "") ?? 0,
+            green: Int(inputs["green"] ?? "") ?? 0, blue: Int(inputs["blue"] ?? "") ?? 0)
     }
     var askBlocks:[Block] {
         let d=core.draft
@@ -114,15 +128,20 @@ private struct Screen: Codable {
         b.append(Block("field","Your Ask",d.text,"askText"))
         b.append(Block("tools",AIService.languages[d.language],"","",AIService.languages,d.language))
         if !d.photos.isEmpty {b.append(Block("photos","","","removePhoto",d.photos.map{$0.file}))}
-        if !d.question.isEmpty || !d.answer.isEmpty {b.append(Block("field",d.question.isEmpty ? "Extra detail":d.question,d.answer,"answer"))}
-        b.append(Block("link","✦  Suggest details","", "review"))
+        let question = d.needsArea == true ? "" : d.question
+        if !question.isEmpty || !d.answer.isEmpty {
+            b.append(Block("field", question.isEmpty ? "Extra detail" : question, d.answer, "answer"))
+        }
         b.append(Block("period",d.label("Category"),d.category,"category",AIService.categories,AIService.categories.firstIndex(of:d.category) ?? 0))
-        b.append(Block("field",d.label("Location"),d.address,"address",[core.zones[core.area]]))
+        b.append(
+            Block(
+                "field", d.needsArea == true ? d.question : d.label("Location"), d.address, "address", ["neighbourhood"]
+            ))
         b.append(Block("link","Use current location","","locate"))
         b.append(Block("choice",d.label("Urgency"),"","urgency",core.times,d.urgency))
         b.append(Block("field",d.label("Quantity"),d.quantity,"qty"))
-        b.append(Block("field","Minimum budget · BIF",d.low,"low"))
-        b.append(Block("field","Maximum budget · BIF",d.high,"high"))
+        b.append(Block("field", d.label("Minimum budget") + " · BIF", d.low, "low"))
+        b.append(Block("field", d.label("Maximum budget") + " · BIF", d.high, "high"))
         let matches=market.matches(d)
         if !matches.isEmpty {
             b.append(Block("note","AI suggested · Select one or ask all matched providers"))
@@ -764,7 +783,7 @@ public func hafi(_ state: UnsafePointer<CChar>, _ action: UnsafePointer<CChar>, 
         ui=prior
         notices=ui.market.orderNotices.count
         if ui.signed {viewer=ui.market.current}
-        OrderService.reconcile(&ui.market)
+        if key != "interpret" { OrderService.reconcile(&ui.market) }
         let input=(try? dec.decode([String:String].self,from:Data(String(cString:field).utf8))) ?? [:]
         if ["saveShop","profileImage","removeImage","removePhoto","attached"].contains(key) && ["profile","shopProfile"].contains(ui.page) {
             let previous=MediaService.files(ui.market)
@@ -772,7 +791,7 @@ public func hafi(_ state: UnsafePointer<CChar>, _ action: UnsafePointer<CChar>, 
             discard=Array(previous.subtracting(MediaService.files(ui.market)))
         }else{ui.navigate(key,Int(number),input)}
     }
-    discard+=AccountService.purge(&ui.market)
+    if key != "interpret" { discard += AccountService.purge(&ui.market) }
     if ui.signed || ui.page=="grace" {
         if ui.market.me.erased==true {ui=Screen(market:ui.market)}
         else if !ui.market.me.active {ui=Screen(market:ui.market);ui.page="grace"}

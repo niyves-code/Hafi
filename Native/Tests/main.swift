@@ -98,7 +98,7 @@ for (text,expected,when) in [("Fix 2 sockets in Kinama today","Electrical",1),("
 var ask=AskDraft(text:"phone")
 AIService.suggest(&ask)
 precondition(!ask.question.isEmpty)
-ask.answer="Lumitel data"
+ask.answer = "Lumitel data Kinama"
 AIService.suggest(&ask)
 precondition(ask.category=="Mobile & data" && ask.question.isEmpty)
 ask=AskDraft(text:"Help",photos:[Attachment(file:"example.jpg",hint:AIService.imageHint("socket",red:1,green:2,blue:3))])
@@ -476,7 +476,82 @@ precondition(rentalMarket.insight(4,sales:false).contains("3 days"))
 precondition(RateUnit.requested("Electrician this week")==nil)
 precondition(RateUnit.requested("Car rental for 3 days this week") == .day)
 precondition(RateUnit.requested("Nettoyage pour une année") == .year)
-var rentalAsk=AskDraft(text:"Car rental for 3 days")
+do {
+    for text in [
+        "2 bags of rice in Kinama today under 15 000 FBu",
+        "Deux sacs de riz à Kinama aujourd’hui, maximum 15 000 BIF",
+        "Nahitaji mifuko miwili ya mchele Kinama leo, bajeti 15000",
+        "Nkeneye imifuko ibiri y’umuceri i Kinama uyu musi, 15000 FBu",
+    ] {
+        var d = AskDraft(text: text)
+        AIService.suggest(&d)
+        precondition(d.itemKey == "rice" && d.category == "Groceries" && d.unit == "bag")
+        precondition(d.count == 2 && d.address == "Kinama" && d.urgency == 1 && d.high == "15000")
+        precondition(d.question.isEmpty)
+    }
+    var d = AskDraft(text: "2 bags of cement, 50 kg each, Kinama, budget 50,000–90,000 BIF")
+    AIService.suggest(&d)
+    precondition(d.low == "50000" && d.high == "90000" && d.count == 2 && d.unit == "bag")
+    d.edit("Maximum budget")
+    d.high = "75000"
+    d.text = "Lumitel data 5 GB for 2000 FBu in Kinama"
+    AIService.suggest(&d)
+    precondition(d.count == 1 && d.high == "75000" && d.low.isEmpty && d.itemKey == "data")
+    var photo = AskDraft(address: "Kinama", photos: [Attachment(file: "one", hint: "Other")])
+    photo.edit("Location")
+    AIService.suggest(&photo)
+    precondition(!photo.question.isEmpty && photo.problem != nil)
+    photo.photos = [Attachment(file: "two", hint: "Electrical", itemKey: "socket")]
+    var shop = Market()
+    shop.submit(photo)
+    precondition(shop.desk.selected?.itemKey == "socket" && shop.desk.selected?.part == "Socket")
+    let rice = AIService.photo(file: "rice", name: "rice.jpg", red: 100, green: 100, blue: 100)
+    var groceries = AskDraft(address: "Kinama", photos: [rice])
+    AIService.suggest(&groceries)
+    precondition(shop.matches(groceries, today: end).map { $0.quote.total } == [4600])
+    groceries.photos.append(AIService.photo(file: "beans", name: "beans.jpg", red: 0, green: 0, blue: 0))
+    AIService.suggest(&groceries)
+    precondition(groceries.problem != nil)
+    shop.submit(AskDraft(text: "Rice -3.3810, 29.3612", address: "-3.3810, 29.3612"))
+    precondition(shop.desk.selected?.part == "Rice" && shop.desk.selected?.area == "-3.38, 29.36")
+    var hire = AskDraft(text: "Car rental for 3 days, up to 180 000 FBu")
+    AIService.suggest(&hire)
+    precondition(hire.count == 3 && hire.unit == "day" && hire.high == "180000")
+    precondition(hire.needsArea == true)
+    let before = shop.desk.orders.count
+    shop.submit(hire)
+    precondition(shop.desk.orders.count == before)
+    hire.edit("Location")
+    hire.address = "Rohero"
+    shop.submit(hire)
+    precondition(shop.desk.selected?.area == "Rohero" && shop.desk.selected?.budgetHigh == 180000)
+    var vague = AskDraft(text: "Help")
+    AIService.suggest(&vague)
+    precondition(vague.question == "What item or service do you need?")
+    vague.answer = "Rice"
+    AIService.suggest(&vague)
+    precondition(vague.question == "Which neighbourhood?" && vague.high.isEmpty)
+    vague.edit("Location")
+    vague.address = "Bwiza"
+    AIService.suggest(&vague)
+    precondition(vague.question.isEmpty && vague.urgency == 3 && vague.count == 1)
+    struct Stub: AIProvider {
+        func understand(_ input: AskInput) -> AskInterpretation {
+            precondition(!input.text.contains("29.3612"))
+            return AskInterpretation(itemKey: "rice", category: "Groceries", location: "Kinama")
+        }
+    }
+    var first = AskDraft(text: "Rice -3.3810, 29.3612")
+    let pending = AskRevision(owner: 0, draft: first)
+    AIService.suggest(&first, provider: Stub())
+    precondition(first.itemKey == "rice" && first.address == "Kinama")
+    precondition(!pending.matches(owner: 1, draft: first))
+    first.text = "mechanic"
+    precondition(!pending.matches(owner: 0, draft: first))
+    precondition(AIService.redacted("Rice -3.3810, 29.3612") == "Rice")
+    print("Ask understanding, privacy, late responses, budget, languages and photos passed.")
+}
+var rentalAsk = AskDraft(text: "Car rental for 3 days in Kinama")
 AIService.suggest(&rentalAsk)
 let offer=rentalMarket.matches(rentalAsk).first!.quote
 precondition(offer.duration?.unit == .day && offer.periods==3 && offer.total==177000)

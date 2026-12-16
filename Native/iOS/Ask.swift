@@ -12,10 +12,28 @@ struct AskComposer:View {
             var next=draft;next.edit(label);next[keyPath:path]=v;draft=next
         })
     }
-    private func analyze(){
-        guard desk.page=="ask" else{return}
-        var d=draft;AIService.suggest(&d);draft=d
-        if !desk.warning.isEmpty {market.desk.warning=""}
+    private var revision: AskRevision { AskRevision(owner: market.current, draft: draft) }
+
+    private func analyze(_ request: AskRevision) async {
+        guard
+            !draft.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.photos.isEmpty
+                || !draft.reviewed.isEmpty
+        else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(280))
+        } catch { return }
+        guard request == revision else { return }
+        let original = draft
+        let result = await Task.detached(priority: .userInitiated) {
+            var next = original
+            AIService.suggest(&next)
+            return next
+        }.value
+        guard !Task.isCancelled, desk.page == "ask", request.matches(owner: market.current, draft: draft),
+            original == draft
+        else { return }
+        if result != draft { draft = result }
+        if !desk.warning.isEmpty { market.desk.warning = "" }
     }
     private func title(_ name:String,_ icon:String)->some View {
         HStack(spacing:6){
@@ -35,7 +53,6 @@ struct AskComposer:View {
             HStack(alignment:.top,spacing:10){
                 TextField("A ride, rice, an electrician…",text:$draft.text,axis:.vertical)
                     .lineLimit(2...6).focused($focus,equals:"request").accessibilityIdentifier("askText")
-                    .onChange(of:draft.text){_,_ in analyze()}
                 Button {
                     focus=nil
                     let prefix=draft.text.isEmpty ? "":draft.text+" "
@@ -48,12 +65,14 @@ struct AskComposer:View {
             }
             if capture.listening {Text("Listening… Tap stop to edit.").font(.footnote)}
             Divider()
-            Pictures(photos:$draft.photos).onChange(of:draft.photos){_,_ in analyze()}
+            Pictures(photos: $draft.photos)
             if !capture.message.isEmpty {Text(capture.message).font(.footnote).foregroundStyle(.secondary)}
-            if !draft.question.isEmpty || !draft.answer.isEmpty {
+            if (!draft.question.isEmpty && draft.needsArea != true) || !draft.answer.isEmpty {
                 Divider()
-                if !draft.question.isEmpty {Label(draft.question,systemImage:"sparkles").font(.subheadline.bold()).foregroundStyle(Color.hafi)}
-                TextField("Add a detail",text:$draft.answer).focused($focus,equals:"detail").onChange(of:draft.answer){_,_ in analyze()}
+                if !draft.question.isEmpty && draft.needsArea != true {
+                    Label(draft.question, systemImage: "sparkles").font(.subheadline.bold()).foregroundStyle(Color.hafi)
+                }
+                TextField("Add a detail", text: $draft.answer).focused($focus, equals: "detail")
             }
         }.askCard()
     }
@@ -73,7 +92,8 @@ struct AskComposer:View {
                 Spacer()
                 Button {focus=nil;capture.locate{manual(\.address,"Location").wrappedValue=$0}} label:{Label("Use current",systemImage:"location.fill").font(.footnote.bold())}
             }
-            TextField("Address or "+desk.zones[desk.area],text:manual(\.address,"Location")).focused($focus,equals:"address")
+            if draft.needsArea == true { Text(draft.question).font(.footnote.bold()) }
+            TextField("Neighbourhood", text: manual(\.address, "Location")).focused($focus, equals: "address")
             Divider()
             title("Urgency","clock")
             Picker("Urgency",selection:manual(\.urgency,"Urgency")){
@@ -86,15 +106,20 @@ struct AskComposer:View {
             }
             Divider()
             title("Budget in BIF","banknote")
+            if !draft.suggested.isDisjoint(with: ["Minimum budget", "Maximum budget"]) {
+                Text("AI suggested").font(.caption2.bold()).foregroundStyle(Color.hafi)
+            }
             HStack{
-                TextField("Minimum",text:$draft.low).focused($focus,equals:"low")
+                TextField(draft.label("Minimum budget"), text: manual(\.low, "Minimum budget")).focused(
+                    $focus, equals: "low")
                 Text("–").foregroundStyle(.secondary)
-                TextField("Maximum",text:$draft.high).focused($focus,equals:"high")
+                TextField(draft.label("Maximum budget"), text: manual(\.high, "Maximum budget"))
+                    .accessibilityIdentifier("askMaximum").focused($focus, equals: "high")
             }.textFieldStyle(.roundedBorder).keyboardType(.numberPad)
         }.askCard()
     }
     @ViewBuilder private var suggestions:some View {
-        let matches=market.matches(draft)
+        let matches = draft.reviewed == draft.fingerprint ? market.matches(draft) : []
         if !matches.isEmpty {
             VStack(alignment:.leading,spacing:14) {
                 Label("AI suggested",systemImage:"sparkles").font(.headline).foregroundStyle(Color.hafi)
@@ -128,10 +153,14 @@ struct AskComposer:View {
             PrimaryAction(title:draft.target==nil ? "Send Ask":"Ask selected provider",icon:"paperplane.fill"){
                 focus=nil;capture.cancel()
                 market.submit(draft)
+                if desk.page == "ask", !draft.question.isEmpty {
+                    focus = draft.needsArea == true ? "address" : "detail"
+                }
             }.disabled(capture.listening)
             Text("Local demo · Responses are simulated").font(.caption).foregroundStyle(.secondary)
         }.padding(.horizontal,18).padding(.bottom,22)
-        .onChange(of:draft.language){_,_ in capture.stop();analyze()}
+            .task(id: revision) { [revision] in await analyze(revision) }
+            .onChange(of: draft.language) { _, _ in capture.stop() }
         .onDisappear {capture.cancel()}
         .toolbar {ToolbarItemGroup(placement:.keyboard){Spacer();Button("Done"){focus=nil}}}
     }

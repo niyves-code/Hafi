@@ -47,6 +47,42 @@ public class AccessRunner extends Instrumentation {
         act(action,find(action,text));
         check(expected);
     }
+    void askUnderstanding() throws Exception {
+        go("ask","core");
+        EditText input=a.fields.get("askText");
+        runOnMainSync(()->{
+            input.requestFocus();
+            input.setText("Help");
+            input.setText("2 bags of rice in Kinama today under 15 000 FBu");
+            input.setSelection(2);
+        });
+        for(int n=0;n<60;n++){
+            waitForIdleSync();
+            if("15000".equals(a.fields.get("high").getText().toString()))break;
+            SystemClock.sleep(100);
+        }
+        if(a.fields.get("askText")!=input || !input.isFocused() || input.getSelectionStart()!=2)
+            throw new AssertionError("Preview replaced the active editor");
+        if(!"15000".equals(a.fields.get("high").getText().toString()) ||
+                !"Kinama".equals(a.fields.get("address").getText().toString()) ||
+                !"2".equals(a.fields.get("qty").getText().toString()))
+            throw new AssertionError("Missing automatic Ask suggestions");
+        int before=a.state.getJSONArray("orders").length();
+        runOnMainSync(()->{
+            a.fields.get("high").setText("18000");
+            input.setText("3 bags of rice in Kinama today under 20 000 FBu");
+            a.act("submit",0);
+        });
+        SystemClock.sleep(600);
+        waitForIdleSync();
+        JSONArray orders=a.state.getJSONArray("orders");
+        JSONObject sent=orders.getJSONObject(0);
+        if(!"offers".equals(a.state.optString("page")) || orders.length()!=before+1 ||
+                sent.optInt("amount")!=3 || sent.optInt("budgetHigh")!=18000 ||
+                !"rice".equals(sent.optString("itemKey")))
+            throw new AssertionError("Expected one Ask with the latest text and manual budget");
+        report+=" ask/preview/focus/single-send";
+    }
     void keyboard(){
         runOnMainSync(()->{
             EditText name=a.fields.get("description");
@@ -253,6 +289,7 @@ public class AccessRunner extends Instrumentation {
                 if(k.equals("chats")){go("openRoom","chat");back("chats");}
                 back("more");
             }
+            askUnderstanding();
             result.putString("passed",report);finish(Activity.RESULT_OK,result);
         }catch(Throwable t){result.putString("failed",report+" "+t);finish(Activity.RESULT_CANCELED,result);}
     }
