@@ -15,20 +15,20 @@ extension Market {
         let tap=item("Tap repair","Leak check and washer fitting",15000,TaxConfig.defaultVAT)
         let elbow=item("PVC elbow 25 mm","Right angle pipe fitting",3000,goods:true)
         let mine=shop("Atelier Ndayizeye","Kinama",regular,4.8,0.6,[
-            tap,elbow,item("Socket installation","One wall outlet and safety check",19000,1000),
+            tap,elbow,item("Socket installation","One wall outlet and safety check",19000,TaxConfig.defaultVAT),
             item("Motorbike transport","Short ride within Kinama",3000),
             item("Phone data bundle","One day of mobile data",1500,disabled:true)])
         let shops=[
             shop("Aline Niyonkuru","Kinama",regular,4.7,0.8,[item("Tap repair","Kitchen or bathroom tap repair",14000,TaxConfig.defaultVAT),item("PVC elbow 25 mm","Pipe fitting for a sink",2700,goods:true)]),
-            shop("Jean Ndayishimiye","Kamenge",weekdays,4.9,2.1,[item("Electrician · Socket repair","Repair one wall socket",22000,1000)]),
+            shop("Jean Ndayishimiye","Kamenge",weekdays,4.9,2.1,[item("Electrician · Socket repair","Repair one wall socket",22000,TaxConfig.defaultVAT)]),
             shop("Bella Irakoze","Asiatique",[0,2,3,4,5],4.6,3.2,[item("Phone screen replacement","Install and test a new screen",34000,TaxConfig.defaultVAT)]),
-            shop("Chantal Ntahombaye","Kinama",daily,4.8,0.4,[item("Electrician · Outlet repair","Inspect and repair a faulty outlet",17500,1000)]),
+            shop("Chantal Ntahombaye","Kinama",daily,4.8,0.4,[item("Electrician · Outlet repair","Inspect and repair a faulty outlet",17500,TaxConfig.defaultVAT)]),
             shop("Eric Manirakiza","Ngagara",regular,4.3,2.7,[item("Taxi transport","Ride for up to three passengers",12000)]),
             shop("Diane Nizigiyimana","Kinama",daily,4.9,0.7,[item("Moto transport","One local trip",3500)]),
             shop("Garage Hakizimana","Kamenge",regular,4.5,1.9,[item("Mechanic · Engine check","Motorcycle diagnostics",18000,TaxConfig.defaultVAT)]),
-            shop("Claude Nduwayo","Ngagara",daily,4.9,1.5,[item("Mechanic · Motorbike repair","Brake inspection and adjustment",14000,1000)]),
+            shop("Claude Nduwayo","Ngagara",daily,4.9,1.5,[item("Mechanic · Motorbike repair","Brake inspection and adjustment",14000,TaxConfig.defaultVAT)]),
             shop("Divine Uwimana","Kinama",daily,4.8,0.3,[item("Lumitel data bundle","Mobile data activation",2000),item("Airtime","Phone credit top-up",1000)]),
-            shop("Quincaillerie Mugisha","Kamenge",regular,4.6,1.4,[item("Cement 50 kg","One sealed bag of cement",48000,1800,goods:true),item("PVC elbow 25 mm","Water pipe fitting",3100,goods:true)]),
+            shop("Quincaillerie Mugisha","Kamenge",regular,4.6,1.4,[item("Cement 50 kg","One sealed bag of cement",48000,TaxConfig.defaultVAT,goods:true),item("PVC elbow 25 mm","Water pipe fitting",3100,goods:true)]),
             shop("Odette Niyonzima","Kinama",daily,4.9,0.5,[item("Rice 1 kg","Local white rice",4600,goods:true),item("Beans 1 kg","Red beans",3900,goods:true)]),
             shop("Salon Keza","Mutanga",[1,2,3,4,5,6],4.7,4.2,[item("Hair braiding","Simple natural braids",25000)])]
         let fresh=members.isEmpty
@@ -74,7 +74,8 @@ extension Market {
         log(seller:ids[5],item:service,date:today,issued:false,sample:true)
         records[0].cancelled=true
         past.insert(Request(part:service.name,amount:1,area:taxi.area,due:1,quotes:[Quote(shop:taxi.name,total:service.total,minutes:15,seller:ids[5],km:taxi.km,availability:"Cancelled")],chosen:0,collected:false,category:"Transport",date:today),at:0)
-        past.insert(Request(part:"Two bags of cement",amount:2,area:"Kinama",due:2,quotes:[Quote(shop:shops[9].name,total:113280,minutes:30,seller:ids[10],km:shops[9].km,availability:"This week",tax:17280)],category:"Building materials",date:today),at:0)
+        let cement=BillLine(shops[9].listings[0],quantity:2)
+        past.insert(Request(part:"Two bags of cement",amount:2,area:"Kinama",due:2,quotes:[Quote(shop:shops[9].name,total:cement.total,minutes:30,seller:ids[10],km:shops[9].km,availability:"This week",tax:cement.tax)],category:"Building materials",date:today),at:0)
         past.insert(Request(part:"School uniform alteration",amount:1,area:"Kinama",due:2,category:"Other",date:today),at:0)
         desk.orders += past
     }

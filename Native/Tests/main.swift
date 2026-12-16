@@ -278,3 +278,14 @@ let acceptedDraft=direct.documents.first{$0.seller==merchant}!
 precondition(acceptedDraft.state == .draft && acceptedDraft.number==nil && acceptedDraft.total==12000)
 precondition(InvoiceService.manual(&direct,order:direct.records[0].id)==nil)
 print("Invoice access, numbering, confirmation, split payments, locking, credits, report dates and verification passed.")
+
+let priced=Listing(name:"Fitting",unit:"hour",discount:500,price:10500,rate:TaxConfig.defaultVAT)
+let normal=BillLine.agreed("Repair",2,20000,3600,priced)[0]
+precondition(normal.discount==1000 && normal.total==23600 && normal.unit=="hour")
+let negotiated=BillLine.agreed("Repair",2,17700,0,priced)[0]
+precondition(negotiated.total==17700 && negotiated.chargedTax==2700 && negotiated.rate==TaxConfig.defaultVAT)
+books.current=0
+let sellerFilter=incoming.first{$0.balance>0 && $0.date==end}!.seller
+let filteredBills=InvoiceService.list(books,sales:false,filter:BillFilter(status:6,seller:sellerFilter,from:end-30,through:end))
+precondition(!filteredBills.isEmpty && filteredBills.allSatisfy{$0.seller==sellerFilter})
+precondition(filteredBills.allSatisfy{$0.balance>0 && $0.date>=end-30 && $0.date<=end})

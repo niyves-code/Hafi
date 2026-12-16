@@ -14,6 +14,10 @@ enum TaxConfig {
     static var country:Country { countries[active]! }
     static var defaultVAT:Int {country.vat ?? 0}
     static func tax(_ amount:Int,_ rate:Int)->Int {(amount*rate+5000)/10000}
+    static func includedTax(_ total:Int,_ rate:Int)->Int {
+        let denominator=10000+rate
+        return (total*rate+denominator/2)/denominator
+    }
     static func rateLabel(_ rate:Int)->String {
         (rate%100==0 ? String(rate/100):String(Double(rate)/100))+"%"
     }

@@ -24,7 +24,7 @@ struct BillLine:Codable,Equatable {
     var gross:Int {price*quantity}
     var net:Int {gross-discount}
     var tax:Int {TaxConfig.tax(net,rate)}
-    var total:Int {net+tax}
+    var total:Int {net+chargedTax}
     init(_ item:Listing,quantity:Int=1) {
         self.init(name:item.name,quantity:quantity,unit:item.saleUnit,price:item.price,discount:(item.discount ?? 0)*quantity,rate:item.rate)
     }
@@ -38,10 +38,16 @@ struct BillLine:Codable,Equatable {
             let product=BillLine(item,quantity:n)
             if product.total==amount+tax {return [product]}
         }
-        let unitPrice=(amount+n-1)/n
-        let rate=amount==0 ? 0:Int((Double(tax)*10000/Double(amount)).rounded())
-        var line=BillLine(name:item?.name ?? name,quantity:n,unit:item?.saleUnit ?? "unit",price:unitPrice,discount:unitPrice*n-amount,rate:rate)
-        if line.tax != tax {line.fixedTax=tax}
+        let inclusive=amount+tax
+        let inferred=amount==0 ? 0:Int((Double(tax)*10000/Double(amount)).rounded())
+        let rate=tax==0 ? (item?.rate ?? 0) : inferred
+        // A seller's negotiated offer is the total the buyer accepted.
+        // Extract included tax rather than increasing that total.
+        let included=tax==0 ? TaxConfig.includedTax(inclusive,rate):tax
+        let base=inclusive-included
+        let unitPrice=(base+n-1)/n
+        var line=BillLine(name:item?.name ?? name,quantity:n,unit:item?.saleUnit ?? "unit",price:unitPrice,discount:unitPrice*n-base,rate:rate)
+        if line.tax != included {line.fixedTax=included}
         return [line]
     }
     var fixedTax:Int?
@@ -131,7 +137,7 @@ extension Market {
 // Replace with authenticated server transactions before multi-device use.
 enum InvoiceService {
     static func list(_ m:Market,sales:Bool,filter:BillFilter=BillFilter())->[Bill] {
-        m.documents.filter{(sales ? $0.seller==m.current:($0.buyer==m.current && $0.issued != nil)) && filter.includes($0)}.sorted{$0.date>$1.date}
+        m.documents.filter{(sales ? $0.seller==m.current:($0.buyer==m.current && $0.issued != nil)) && filter.includes($0)}.map{refreshed(m,$0)}.sorted{$0.date>$1.date}
     }
     static func get(_ m:Market,_ id:String)->Bill? {
         m.documents.first{$0.id==id && ($0.seller==m.current || ($0.buyer==m.current && $0.issued != nil))}
@@ -169,6 +175,7 @@ enum InvoiceService {
         let tax=q.tax ?? 0
         let lines=BillLine.agreed(r.label,r.amount,q.total-tax,tax,product)
         guard draft(&m,seller:seller,buyer:m.current,reference:key,ask:key,category:r.category,lines:lines,today:today) != nil else{return false}
+        m.desk.orders[order].quotes[quote].tax=lines.reduce(0){$0+$1.chargedTax}
         m.desk.orders[order].chosen=quote
         return true
     }
@@ -194,7 +201,7 @@ enum InvoiceService {
         copy.vendor=BillingParty(m.members[bill.seller]);copy.customer=BillingParty(m.members[bill.buyer])
         copy.kind=profile.qualified ? .invoice:.receipt
         if !profile.qualified {copy.vendor.tin=""}
-        copy.french=profile.french
+        copy.french=profile.french;copy.terms=profile.terms
         return copy
     }
     @discardableResult static func issue(_ m:inout Market,_ id:String,method:PayMethod,due:Int?=nil,withholding:Int=0,terms:String?=nil,today:Int=Days.today)->Bool {
