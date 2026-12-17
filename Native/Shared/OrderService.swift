@@ -30,6 +30,8 @@ struct Trade:Codable,Equatable,Identifiable {
     var bill:String?,credit:String?
     var events=[OrderEvent]()
     var riderAccepted=false,stockTaken=false,sample=false
+    // Item key per product line, snapshotted at completion for past-seller lookups.
+    var itemKeys: [String]?
     var reason="",decision="",photos=[Attachment]()
     var reference:String {ask ?? id}
     var title:String {products.map{$0.name}.joined(separator:", ")}
@@ -181,6 +183,17 @@ enum OrderService {
         var r=Request(part:o.number+" · "+o.title,amount:1,area:o.delivery == .pickup ? o.pickup:o.address,due:3,quotes:[q],chosen:0,key:o.id,category:o.category,date:day(o.placed ?? now))
         r.orderOnly=true
         m.members[o.buyer].desk.orders.append(r)
+    }
+    // A listed line keeps the key of its sale-time name. A negotiated line uses the buyer's Ask.
+    // An empty key marks a line that names more than one item.
+    static func itemKeys(_ m: Market, _ o: Trade) -> [String] {
+        let request = m.members.indices.contains(o.buyer) ? m.members[o.buyer].desk.orders : []
+        let asked = o.ask.flatMap { key in request.first { $0.key == key }?.itemKey }.map(AIService.clean) ?? ""
+        return o.products.indices.map { i in
+            let listed = o.listingIDs.indices.contains(i) && !o.listingIDs[i].isEmpty
+            if !listed && !asked.isEmpty { return asked }
+            return MatchingService.itemKey(o.products[i].name) ?? ""
+        }
     }
     // Lines that move physical stock: a goods line with a concrete listing and a positive quantity.
     // A negotiated good without a listing has no stock to take.
@@ -336,6 +349,7 @@ enum OrderService {
     }
     private static func complete(_ m:inout Market,_ o:inout Trade,_ t:Double,automatic:Bool) {
         o.completed=t
+        o.itemKeys = itemKeys(m, o)
         PaymentService.release(&o)
         WalletService.record(&m,o,t)
         event(&m,&o,.completed,t,automatic ? "Completed · Auto-release":"Completed")

@@ -173,6 +173,60 @@ import Foundation
         precondition(backToAsk.page == "ask" && backToAsk.draft.text == "Rice in Kinama")
         let reopenedEnquiry = try desk(step(action))
         precondition(reopenedEnquiry.orders.count == backToAsk.orders.count)
+        // Feature 4: sold-out mangoes show the seeded past seller. Consent opens an empty chat
+        // with an editable prompt. Nothing is sent and nothing can be bought.
+        state = askStart
+        func blocks(_ response: [String: Any]) -> [[String: Any]] { response["blocks"] as! [[String: Any]] }
+        let prompt = "This seller sold it before. Would you like to ask if they have more?"
+        let mangoes = blocks(try step("interpret", 0, ["askText": "Mangoes in Kinama"]))
+        precondition(mangoes.contains { $0["title"] as? String == "Nothing found right now" })
+        precondition(
+            mangoes.contains {
+                $0["title"] as? String == "Odette Niyonzima" && ($0["detail"] as? String)?.contains(prompt) == true
+            })
+        precondition(!mangoes.contains { ($0["action"] as? String)?.hasPrefix("matchChat.") == true })
+        let askMore = mangoes.first { ($0["action"] as? String)?.hasPrefix("pastSeller.") == true }!
+        precondition(askMore["title"] as? String == "Ask if they have more")
+        let pastChat = try step(askMore["action"] as! String)
+        precondition(pastChat["route"] as? String == "chat")
+        let pastBlocks = blocks(pastChat)
+        precondition(
+            pastBlocks.first { $0["action"] as? String == "message" }?["detail"] as? String
+                == "Hello, do you have mango available now?")
+        precondition(
+            !pastBlocks.contains { $0["kind"] as? String == "bubble" || $0["action"] as? String == "acceptOffer" }
+                && pastBlocks.contains { $0["title"] as? String == "Awaiting offer" })
+        let backFromPast = try desk(step("back"))
+        precondition(backFromPast.page == "ask" && backFromPast.draft.text == "Mangoes in Kinama")
+        let askedAgain = try desk(step(askMore["action"] as! String))
+        precondition(askedAgain.orders.count == backFromPast.orders.count)
+        // With no history, the buyer is offered to edit the Ask or area instead.
+        state = askStart
+        let eggs = blocks(try step("interpret", 0, ["askText": "Eggs in Kinama"]))
+        precondition(
+            eggs.contains {
+                $0["title"] as? String == "Nothing found right now"
+                    && ($0["detail"] as? String)?.contains("Edit your Ask or try another area") == true
+            } && !eggs.contains { ($0["action"] as? String)?.hasPrefix("pastSeller.") == true })
+        // A missing neighbourhood is a question, not a stock miss.
+        state = askStart
+        let unplaced = blocks(try step("interpret", 0, ["askText": "Mangoes", "address": ""]))
+        precondition(!unplaced.contains { $0["title"] as? String == "Nothing found right now" })
+        // Buyer search shows the same fallback and returns to Shop from the chat.
+        state = askStart
+        try step("shop")
+        try step("role", 1)
+        let searched = blocks(try step("shopSearch", 0, ["query": "mangoes", "shopArea": "Kinama"]))
+        precondition(searched.contains { $0["title"] as? String == "Nothing found right now" })
+        let searchMore = searched.first { ($0["action"] as? String)?.hasPrefix("pastShop.") == true }!
+        let searchChat = try step(searchMore["action"] as! String)
+        precondition(
+            searchChat["route"] as? String == "chat"
+                && blocks(searchChat).first { $0["action"] as? String == "message" }?["detail"] as? String
+                    == "Hello, do you have mango available now?"
+        )
+        let backToShop = try step("back")
+        precondition(backToShop["route"] as? String == "shop")
         state = askStart
         let unclear = try desk(step("attached", 0, ["result": "test.jpg"]))
         precondition(!unclear.draft.question.isEmpty)
@@ -403,6 +457,7 @@ import Foundation
         print("Android goods, service, Ask payment, decline and retry, refund, rider and seller passed.")
         print("Android billing passed for seller and buyer, PDF, payments, credits, manual draft and problem chat.")
         print("Android favorites, reviews, nearby filters, seller chat, media actions, offer, moderation and search passed.")
+        print("Android past sellers passed for Ask and search, consent, prefilled chat, no history and missing area.")
         print("Android bridge checks passed for registration, OTP, listing management, purchase and invoice, filters, availability, and returning login.")
     }
 }

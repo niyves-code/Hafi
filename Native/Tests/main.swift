@@ -1112,3 +1112,188 @@ do {
         "Stock passed one deduction, cart, Ask and cash reservations, refunds, services, restock and freshness notices."
     )
 }
+// Feature 4: past sellers when nothing nearby is in stock.
+do {
+    let t0 = Double(end * 86400)
+    var m = Market(today: end)
+    m.installOrderSamples(now: t0)
+    // The demo store has one fictional seller whose mangoes sold out.
+    var mango = AskDraft(text: "mangoes in Kinama")
+    AIService.suggest(&mango)
+    guard case .nothingFound(let seeded) = m.askOutcome(mango, today: end) else { preconditionFailure("seeded") }
+    precondition(
+        seeded.map(\.shop) == ["Odette Niyonzima"] && !m.orderNotices.contains { $0.user == 11 && $0.kind == .restock })
+    m.trades = []
+    m.records = []
+    let key = WalletService.primary
+    let history = 15
+    for i in m.members.indices where i > 0 {
+        m.members[i].profile.listings = []
+        m.members[i].profile.area = "Kinama"
+        m.members[i].shops?[key]?["pin"] = "0,0.01"
+    }
+    func goods(_ id: String, _ name: String, stock: Int, unit: String? = nil) -> Listing {
+        Listing(id: id, name: name, stock: stock, unit: unit, price: 1000, service: false)
+    }
+    m.members[1].profile.listings = [goods("a", "Rice", stock: 2)]
+    m.members[2].profile.listings = [goods("b", "Rice", stock: 0)]
+    m.members[3].profile.listings = [goods("c", "Beans", stock: 5)]
+    m.members[4].profile.listings = [goods("d", "Rice 5 kg", stock: 0)]
+    m.members[5].profile.listings = [goods("e", "Rice", stock: 0, unit: "kg")]
+    for i in 6...14 { m.members[i].profile.listings = [goods("x\(i)", "Rice", stock: 0)] }
+    var draft = AskDraft(text: "rice", address: "0,0")
+    AIService.suggest(&draft)
+    var bags = AskDraft(text: "2 bags of rice", address: "0,0")
+    AIService.suggest(&bags)
+    precondition(bags.unit == "bag")
+    func past(_ d: AskDraft) -> [Int]? {
+        guard case .nothingFound(let list) = m.askOutcome(d, today: end) else { return nil }
+        return list.map(\.seller)
+    }
+    // Live stock is an ordinary result, never a fallback.
+    guard case .found(let live) = m.askOutcome(draft, today: end) else { preconditionFailure("live") }
+    precondition(live.map(\.seller) == [1])
+
+    // A real sale takes the last units and snapshots the item key on completion.
+    precondition(OrderService.change(&m, 1, "a", 2))
+    let order = OrderService.checkout(m, seller: 1)!
+    precondition(OrderService.submit(&m, order, approved: true, now: t0) == nil)
+    m.current = 1
+    precondition(OrderService.act(&m, order.id, "accept", now: t0 + 10))
+    var step = 20.0
+    while m.trades.first(where: { $0.id == order.id })!.stage != .delivered && step < 100 {
+        precondition(OrderService.act(&m, order.id, "advance", now: t0 + step))
+        step += 10
+    }
+    m.current = 0
+    precondition(OrderService.act(&m, order.id, "confirm", now: t0 + 100))
+    let done = m.trades.first { $0.id == order.id }!
+    precondition(done.stage == .completed && done.itemKeys == ["rice"])
+    precondition(m.members[1].profile.listings[0].remaining == 0)
+    precondition(past(draft) == [1])
+
+    func sale(
+        _ id: String, _ seller: Int, _ lines: [Listing], at time: Double, stage: OrderStage = .completed,
+        snapshot: Bool = true
+    ) {
+        var o = Trade(
+            buyer: history, seller: seller, service: false, products: lines.map { BillLine($0, quantity: 1) },
+            listingIDs: lines.map(\.id))
+        o.id = id
+        o.stage = stage
+        o.placed = time - 600
+        o.completed = time
+        if snapshot { o.itemKeys = OrderService.itemKeys(m, o) }
+        m.trades.append(o)
+    }
+    // Most recent seller first, one row per seller and shop.
+    sale("s2", 2, m.members[2].profile.listings, at: t0 + 1000)
+    precondition(past(draft) == [2, 1])
+    sale("s1", 1, m.members[1].profile.listings, at: t0 + 2000)
+    precondition(past(draft) == [1, 2])
+    // The second line of a basket counts. The unrelated first line doesn't.
+    sale("s3", 3, [goods("c", "Beans", stock: 5), goods("old", "Rice", stock: 0)], at: t0 - 500)
+    // The snapshot survives a later rename.
+    sale("s4", 4, m.members[4].profile.listings, at: t0 - 600)
+    m.members[4].profile.listings[0].name = "Maize flour"
+    // A different unit is excluded only when the buyer names a unit.
+    sale("s5", 5, m.members[5].profile.listings, at: t0 - 700)
+    // Excluded sellers and reversals, all newer than the rest.
+    m.me.blocked = [6]
+    sale("s6", 6, m.members[6].profile.listings, at: t0 + 3000)
+    m.members[7].shops?[key]?.status = 1
+    sale("s7", 7, m.members[7].profile.listings, at: t0 + 3000)
+    m.members[8].shops?[key]?["pin"] = "0,0.2"
+    sale("s8", 8, m.members[8].profile.listings, at: t0 + 3000)
+    sale("s9", 9, m.members[9].profile.listings, at: t0 + 3000, stage: .refunded)
+    sale("s10", 10, m.members[10].profile.listings, at: t0 + 3000, stage: .disputed)
+    sale("s11", 11, m.members[11].profile.listings, at: t0 + 3000, stage: .cancelled)
+    m.members[12].erased = true
+    sale("s12", 12, m.members[12].profile.listings, at: t0 + 3000)
+    sale("own", 0, [goods("mine", "Rice", stock: 0)], at: t0 + 3000)
+    // A mirrored record never revives a refunded order.
+    m.records.append(
+        Record(
+            id: "s9", buyer: history, seller: 9, provider: "Test", area: "Kinama", item: "Rice", date: end,
+            amount: 1000, tax: 0, issued: true, listingID: "x9"))
+    // Older data: a record linked to a goods listing counts, an ambiguous unsnapshotted line doesn't.
+    m.records.append(
+        Record(
+            id: "r13", buyer: history, seller: 13, provider: "Test", area: "Kinama", item: "Rice", date: end - 1,
+            amount: 1000, tax: 0, issued: true, billingLines: [BillLine(goods("x13", "Rice", stock: 0))],
+            listingID: "x13"))
+    sale("s14", 14, [goods("x14", "Rice and beans", stock: 0)], at: t0 + 3000, snapshot: false)
+    precondition(past(draft) == [1, 2, 3, 4, 5, 13])
+    precondition(past(bags) == [1, 2, 3, 4])
+    var flour = AskDraft(text: "flour", address: "0,0")
+    AIService.suggest(&flour)
+    precondition(past(flour) == [])
+    var eggs = AskDraft(text: "eggs", address: "0,0")
+    AIService.suggest(&eggs)
+    precondition(past(eggs) == [])
+    // Buyer search uses the same rules.
+    guard case .nothingFound(let searched) = m.searchOutcome("rice", area: "0,0", today: end) else {
+        preconditionFailure("search")
+    }
+    precondition(searched.map(\.seller) == [1, 2, 3, 4, 5, 13])
+
+    // Incomplete input, filters and unavailable service times are not stock misses.
+    var unplaced = AskDraft(text: "rice")
+    AIService.suggest(&unplaced)
+    var vague = AskDraft(text: "please", address: "0,0")
+    AIService.suggest(&vague)
+    for d in [unplaced, vague] {
+        guard case .unresolved = m.askOutcome(d, today: end) else { preconditionFailure("unresolved") }
+    }
+    var budget = RateFilter()
+    budget.high = "500"
+    guard case .unresolved = m.searchOutcome("rice", area: "0,0", today: end, filter: budget) else {
+        preconditionFailure("filter")
+    }
+    let closed = (0..<7).filter { $0 != Days.weekday(end) }
+    m.members[13].profile.days = closed
+    m.members[13].shops?[key]?.days = closed
+    m.members[13].profile.listings.append(
+        Listing(id: "fix", name: "Electrician · Socket repair", summary: "Repair", details: "Repair", price: 9000))
+    var now = AskDraft(text: "electrician now", address: "0,0")
+    AIService.suggest(&now)
+    guard case .noOpenings = m.askOutcome(now, today: end) else { preconditionFailure("slots") }
+    now.urgency = 3
+    guard case .found = m.askOutcome(now, today: end) else { preconditionFailure("flexible") }
+    m.members[13].profile.listings.removeLast()
+
+    // Showing the list creates nothing. Asking opens one empty, private enquiry on consent.
+    let sellers: [PastSeller]
+    if case .nothingFound(let list) = m.askOutcome(draft, today: end) { sellers = list } else { sellers = [] }
+    let requests = m.desk.orders.count
+    let trades = m.trades.count
+    precondition(requests == m.desk.orders.count && Set(sellers.map(\.id)).count == sellers.count)
+    precondition(Mirror(reflecting: sellers[0]).children.map(\.label) == ["seller", "branch", "shop", "km"])
+    let thread = ChatService.askPastSeller(&m, id: sellers[0].id, draft: draft, today: end)!
+    precondition(ChatService.askPastSeller(&m, id: sellers[0].id, draft: draft, today: end) == thread)
+    let room = ChatService.room(m, thread)!
+    precondition(room.messages.isEmpty && room.quote.total == 0 && room.quote.listingID == nil && room.pending)
+    precondition(m.desk.orders.count == requests + 1 && m.desk.orders.last?.orderOnly == true)
+    let prompt = ChatService.pastSellerPrompt(draft)
+    precondition(prompt.contains("rice") && !prompt.contains("0,0") && !prompt.contains("BIF"))
+    // The historical row cannot be bought as stock.
+    m.desk.draft = draft
+    precondition(ChatService.enquire(&m, id: sellers[0].id) == nil && !ChatService.accept(&m, thread))
+    precondition(!OrderService.change(&m, 1, "a", 1) && m.trades.count == trades)
+    m.current = 1
+    precondition(!ChatService.room(m, thread)!.subtitle.contains("0,0") && ChatService.room(m, thread)!.buying == false)
+    m.current = 0
+    // Restocking removes the fallback and its stale rows.
+    m.members[2].profile.listings[0].stock = 4
+    guard case .found(let back) = m.askOutcome(draft, today: end) else { preconditionFailure("restock") }
+    precondition(
+        back.map(\.seller) == [2] && ChatService.askPastSeller(&m, id: sellers[1].id, draft: draft, today: end) == nil)
+    // Older stores decode without snapshots.
+    var plain = try JSONSerialization.jsonObject(with: JSONEncoder().encode(done)) as! [String: Any]
+    plain["itemKeys"] = nil
+    let legacy = try JSONDecoder().decode(Trade.self, from: JSONSerialization.data(withJSONObject: plain))
+    precondition(legacy.itemKeys == nil && legacy.products == done.products)
+    print(
+        "Past sellers passed sold out, newest first, repeats, baskets, renames, units, exclusions, legacy data, consent and privacy."
+    )
+}

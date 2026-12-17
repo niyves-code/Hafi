@@ -92,7 +92,7 @@ struct LocalAIProvider: AIProvider {
         "week weeks semaine semaines wiki indwi", "month months mois mwezi miezi ukwezi amezi",
         "year years an ans annee annees mwaka miaka umwaka imyaka",
     ]
-    private static func unit(_ word: String) -> String? {
+    static func unit(_ word: String) -> String? {
         for group in units {
             let names = group.split(separator: " ")
             if names.contains(Substring(word)) { return String(names[0]) }

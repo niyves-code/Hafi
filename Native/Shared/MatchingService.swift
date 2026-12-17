@@ -13,6 +13,26 @@ struct Match: Identifiable {
     }
 }
 
+// A public, seller-only row. It carries no buyer, order, price, receipt or sale date.
+struct PastSeller: Identifiable, Equatable {
+    let seller: Int
+    let branch: String
+    let shop: String
+    let km: Double?
+    var id: String { "past:\(seller):\(branch.utf8.count):\(branch)" }
+    var distanceLabel: String {
+        km.map { String(format: "%.2f km", $0) } ?? "Approx. · Same neighbourhood"
+    }
+}
+
+// Only a resolved search with no qualifying stock is a stock miss.
+enum SearchOutcome {
+    case found([Match])
+    case unresolved
+    case noOpenings
+    case nothingFound([PastSeller])
+}
+
 enum MatchingService {
     private typealias C = RankingConfig
 
@@ -81,6 +101,25 @@ enum MatchingService {
         return combined + (sales < C.introductorySales ? C.newBoost : 0)
     }
 
+    // One unambiguous key for a product name: a known item, or the whole normalized name.
+    static func itemKey(_ name: String) -> String? {
+        let words = AIService.clean(name).split(separator: " ").map(String.init)
+        let known = Set(words.compactMap { LocalAIProvider.item(in: $0) })
+        guard known.count <= 1 else { return nil }
+        let key = known.first ?? words.joined(separator: " ")
+        return key.isEmpty ? nil : key
+    }
+
+    // The straight-line distance to a shop inside the radius, or a same-area estimate without one.
+    private static func reach(_ shop: ShopDetails, point: Point?, area: String) -> (inside: Bool, km: Double?) {
+        if let point {
+            guard let pin = Point(shop["pin"]) else { return (false, nil) }
+            let distance = point.distance(to: pin)
+            return (distance <= C.radiusKm, distance)
+        }
+        return (!area.isEmpty && AIService.clean(shop["area"]) == area, nil)
+    }
+
     static func available(_ m: Market, seller: Int, item: Listing, quantity: Int) -> Bool {
         let branch = item.walletShop ?? WalletService.primary
         guard m.members.indices.contains(seller), seller != m.current, m.me.active,
@@ -145,11 +184,19 @@ enum MatchingService {
     }
 
     static func results(_ m: Market, draft: AskDraft, browsing: Bool, filter: RateFilter, today: Int) -> [Match] {
+        search(m, draft: draft, browsing: browsing, filter: filter, today: today).matches
+    }
+
+    // `unbookable` records a nearby, relevant service with no opening in the requested time.
+    private static func search(
+        _ m: Market, draft: AskDraft, browsing: Bool, filter: RateFilter, today: Int
+    ) -> (matches: [Match], unbookable: Bool) {
         let point = Point(draft.address)
         let area = neighbourhood(draft.address)
-        guard point != nil || !area.isEmpty, filter.valid else { return [] }
+        guard point != nil || !area.isEmpty, filter.valid else { return ([], false) }
         let now = today == Days.today ? OrderService.now : Double(today * 86400)
         var results = [Match]()
+        var unbookable = false
         for seller in m.members.indices where seller != m.current && (draft.target == nil || draft.target == seller) {
             let profile = m.members[seller].profile
             let reputation = m.stars(seller).quality
@@ -160,21 +207,17 @@ enum MatchingService {
                     available(m, seller: seller, item: item, quantity: draft.count), filter.accepts(item)
                 else { continue }
                 let shop = ShopService.get(m, seller, branch)
-                let km: Double?
-                if let point {
-                    guard let pin = Point(shop["pin"]) else { continue }
-                    let distance = point.distance(to: pin)
-                    guard distance <= C.radiusKm else { continue }
-                    km = distance
-                } else {
-                    guard AIService.clean(shop["area"]) == area else { continue }
-                    km = nil
-                }
-                guard relevant(item, shop: shop, draft: draft, browsing: browsing),
+                let place = reach(shop, point: point, area: area)
+                guard place.inside, relevant(item, shop: shop, draft: draft, browsing: browsing) else { continue }
+                let km = place.km
+                guard
                     let offer = quote(
                         m, seller: seller, shop: shop, item: item, draft: draft,
                         filter: filter, km: km, today: today, now: now)
-                else { continue }
+                else {
+                    if item.service { unbookable = true }
+                    continue
+                }
                 let fit = budgetFit(offer.total, low: Int(draft.low), high: Int(draft.high))
                 let value = score(km: km, reputation: reputation, budget: fit, sales: sales)
                 results.append(Match(seller: seller, item: item, score: value, quote: offer))
@@ -186,7 +229,77 @@ enum MatchingService {
             return $0.id < $1.id
         }
         if !browsing { explain(&results, market: m, draft: draft) }
-        return results
+        return (results, unbookable)
+    }
+
+    static func outcome(_ m: Market, draft: AskDraft, browsing: Bool, filter: RateFilter, today: Int) -> SearchOutcome {
+        let found = search(m, draft: draft, browsing: browsing, filter: filter, today: today)
+        if !found.matches.isEmpty { return .found(found.matches) }
+        let located = Point(draft.address) != nil || !neighbourhood(draft.address).isEmpty
+        let complete = browsing ? filter.valid && !filter.active : draft.problem == nil
+        guard located, complete, !AIService.clean(draft.itemKey ?? "").isEmpty else { return .unresolved }
+        if found.unbookable { return .noOpenings }
+        return .nothingFound(pastSellers(m, draft: draft))
+    }
+
+    // Completed goods sales of the requested item, latest per seller and shop, newest first.
+    // Live stock is ignored here. Geography, blocking and publication rules still apply.
+    static func pastSellers(_ m: Market, draft: AskDraft) -> [PastSeller] {
+        let key = AIService.clean(draft.itemKey ?? "")
+        let point = Point(draft.address)
+        let area = neighbourhood(draft.address)
+        guard !key.isEmpty, point != nil || !area.isEmpty, m.me.active else { return [] }
+        var latest = [String: (row: PastSeller, time: Double)]()
+        func consider(_ seller: Int, _ branch: String, _ time: Double) {
+            guard seller != m.current, m.members.indices.contains(seller),
+                draft.target == nil || draft.target == seller, draft.targetShop == nil || draft.targetShop == branch,
+                branch == WalletService.primary
+                    || m.members[seller].branches?.contains(where: { $0.id == branch }) == true,
+                ShopService.open(m, seller, branch), !ChatService.blocked(m, seller)
+            else { return }
+            let shop = ShopService.get(m, seller, branch)
+            let place = reach(shop, point: point, area: area)
+            guard place.inside else { return }
+            let row = PastSeller(seller: seller, branch: branch, shop: shop["name"], km: place.km)
+            if time > latest[row.id]?.time ?? -.infinity { latest[row.id] = (row, time) }
+        }
+        // The trade is authoritative. Only completed, unreversed goods orders count.
+        for o in m.trades where o.stage == .completed && !o.service && o.buyer != o.seller {
+            guard let time = o.completed, o.payment.state != .refunded else { continue }
+            let sold = o.products.indices.contains { i in
+                let snapshot = o.itemKeys.flatMap { $0.indices.contains(i) ? $0[i] : nil }
+                return sells(o.products[i], snapshot: snapshot, key: key, unit: draft.unit)
+            }
+            if sold { consider(o.seller, o.shopKey, time) }
+        }
+        // Older records count only through a link to one of the seller's goods listings.
+        let traded = Set(m.trades.map(\.id))
+        for r in m.records where !traded.contains(r.id) && r.cancelled != true && r.buyer != r.seller {
+            guard let id = r.listingID, m.members.indices.contains(r.seller),
+                let listing = m.members[r.seller].profile.listings.first(where: { $0.id == id }), !listing.service
+            else { continue }
+            let lines =
+                r.billingLines ?? [BillLine(name: r.item, quantity: 1, unit: "", price: 0, discount: 0, rate: 0)]
+            if lines.contains(where: { sells($0, snapshot: nil, key: key, unit: draft.unit) }) {
+                consider(r.seller, listing.walletShop ?? WalletService.primary, Double(r.date * 86400))
+            }
+        }
+        return latest.values.sorted {
+            $0.time != $1.time ? $0.time > $1.time : $0.row.id < $1.row.id
+        }.map(\.row)
+    }
+
+    // A snapshot can name the item inside a longer product name. An older line needs an exact
+    // normalized item and, when the buyer names one, the same unit.
+    private static func sells(_ line: BillLine, snapshot: String?, key: String, unit: String?) -> Bool {
+        let legacy = snapshot == nil
+        guard let sold = snapshot.map(AIService.clean) ?? itemKey(line.name), !sold.isEmpty else { return false }
+        let same =
+            sold == key || !legacy && LocalAIProvider.item(in: key) == nil && " \(sold) ".contains(" \(key) ")
+        guard same, let unit else { return same }
+        let units = Set(
+            AIService.clean(line.unit).split(separator: " ").compactMap { LocalAIProvider.unit(String($0)) })
+        return units.contains(unit) || !legacy && units.isEmpty
     }
 
     // Personal history changes the explanation only, never the listing score.
@@ -235,15 +348,31 @@ extension Market {
         MatchingService.results(self, draft: draft, browsing: false, filter: RateFilter(), today: today)
     }
 
-    func rankedSearch(_ term: String, area: String? = nil, today: Int = Days.today, filter: RateFilter = RateFilter())
-        -> [Match]
-    {
+    func askOutcome(_ draft: AskDraft, today: Int = Days.today) -> SearchOutcome {
+        MatchingService.outcome(self, draft: draft, browsing: false, filter: RateFilter(), today: today)
+    }
+
+    func searchDraft(_ term: String, area: String? = nil, filter: RateFilter = RateFilter()) -> AskDraft {
         var draft = AskDraft(text: term)
         AIService.suggest(&draft)
         if let area { draft.address = area } else if draft.address.isEmpty { draft.address = me.account.area }
         if !filter.low.isEmpty { draft.low = filter.low }
         if !filter.high.isEmpty { draft.high = filter.high }
+        return draft
+    }
+
+    func rankedSearch(_ term: String, area: String? = nil, today: Int = Days.today, filter: RateFilter = RateFilter())
+        -> [Match]
+    {
+        let draft = searchDraft(term, area: area, filter: filter)
         return MatchingService.results(self, draft: draft, browsing: true, filter: filter, today: today)
+    }
+
+    func searchOutcome(
+        _ term: String, area: String? = nil, today: Int = Days.today, filter: RateFilter = RateFilter()
+    ) -> SearchOutcome {
+        let draft = searchDraft(term, area: area, filter: filter)
+        return MatchingService.outcome(self, draft: draft, browsing: true, filter: filter, today: today)
     }
 
     func search(_ term: String, area: String? = nil, today: Int = Days.today, filter: RateFilter = RateFilter()) -> [(

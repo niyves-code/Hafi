@@ -207,6 +207,7 @@ extension Market {
             installProfiles()
             installDemoPins()
             installStockCheck(now)
+            installPastSale(now)
         }
         guard seedVersion==5, members.first?.identity==Self.email else{return}
         let ids=[0]+members.indices.filter{members[$0].identity.isEmpty}
@@ -400,6 +401,56 @@ extension Market {
             let j = members[0].profile.listings.firstIndex(where: { $0.name == "PVC elbow 25 mm" && !$0.service })
         else { return }
         members[0].profile.listings[j].stockChecked = now - OrderConfig.staleStock - 3600
+    }
+
+    // One fictional seller whose mangoes sold out after a completed sale, for the past-seller fallback.
+    // Built directly so the fictional owner gets no restock notice.
+    private mutating func installPastSale(_ now: Double) {
+        guard seedVersion == 11 else { return }
+        defer { seedVersion = 12 }
+        func fictional(_ name: String) -> Int? {
+            members.indices.first { members[$0].identity.isEmpty && members[$0].profile.name == name }
+        }
+        guard members.first?.identity == Self.email, let seller = fictional("Odette Niyonzima"),
+            let buyer = fictional("Chantal Ntahombaye"),
+            !members[seller].profile.listings.contains(where: { $0.name == "Mangoes" })
+        else { return }
+        let time = now - 2 * 86400
+        var mango = Listing(
+            name: "Mangoes", summary: "Ripe local mangoes",
+            details: "Ripe local mangoes. Price per unit for collection at the shop.", price: 500, service: false)
+        mango.stock = 0
+        mango.stockChecked = time
+        members[seller].profile.listings.append(mango)
+        var o = Trade(
+            buyer: buyer, seller: seller, service: false, products: [BillLine(mango, quantity: 6)],
+            listingIDs: [mango.id])
+        o.sample = true
+        o.number = "HF-PS-301"
+        o.category = AIService.category(mango.name)
+        o.pickup = members[seller].profile.area
+        o.payment.method = .cash
+        o.payment.state = .received
+        o.placed = time - 600
+        o.accepted = time - 480
+        o.delivered = time - 60
+        o.completed = time
+        o.stage = .completed
+        o.stockTaken = true
+        o.events = [
+            OrderEvent(stage: .placed, time: time - 600, title: "Placed"),
+            OrderEvent(stage: .accepted, time: time - 480, title: "Accepted"),
+            OrderEvent(stage: .delivered, time: time - 60, title: "Delivered"),
+            OrderEvent(stage: .completed, time: time, title: "Completed"),
+        ]
+        o.itemKeys = OrderService.itemKeys(self, o)
+        trades.append(o)
+        let owner = members[seller].profile
+        records.insert(
+            Record(
+                id: o.id, buyer: buyer, seller: seller, provider: owner.name, area: owner.area, item: o.title,
+                date: OrderService.day(time), amount: o.total - o.tax, tax: o.tax, issued: true, sample: true,
+                category: o.category, billingLines: o.lines, listingID: mango.id), at: 0)
     }
 
     private mutating func installProfiles(){

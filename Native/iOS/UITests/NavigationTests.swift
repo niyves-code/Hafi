@@ -168,6 +168,36 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["noticeStock"].firstMatch.exists)
     }
 
+    @MainActor func testPastSellers() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-HafiUITest", "-HafiSeedTest"]
+        app.launch()
+        let input = app.descendants(matching: .any)["askText"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
+        // The seeded mangoes sold out. Only a past seller is offered, never stock to buy.
+        input.typeText("Mangoes in Kinama")
+        let heading = app.staticTexts["nothingFound"].firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 6))
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Odette Niyonzima"].firstMatch.exists)
+        XCTAssertTrue(
+            app.staticTexts["This seller sold it before. Would you like to ask if they have more?"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["matchChat"].firstMatch.exists)
+        let ask = app.buttons["pastSellerChat"].firstMatch
+        reach(ask, in: app)
+        ask.tap()
+        // Consent opens an empty chat. The prompt waits in the composer for the buyer to send.
+        let prompt = app.textFields.matching(
+            NSPredicate(format: "value == %@", "Hello, do you have mango available now?")
+        ).firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["No messages yet. Send a message below."].exists)
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(heading.waitForExistence(timeout: 5))
+    }
+
     @MainActor func testLargeTextAccess() {
         let app=XCUIApplication()
         app.launchArguments=["-HafiUITest","-HafiSeedTest","-UIPreferredContentSizeCategoryName","UICTContentSizeCategoryAccessibilityXL"]

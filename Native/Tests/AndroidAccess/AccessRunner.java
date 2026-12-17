@@ -97,6 +97,41 @@ public class AccessRunner extends Instrumentation {
             throw new AssertionError("Expected one Ask with the latest text and manual budget");
         report+=" ask/preview/focus/single-send";
     }
+    String action(String prefix) throws Exception {
+        JSONArray blocks=a.view.getJSONArray("blocks");
+        for(int i=0;i<blocks.length();i++){
+            String action=blocks.getJSONObject(i).optString("action");
+            if(action.startsWith(prefix))return action;
+        }
+        return "";
+    }
+    // Sold-out seeded mangoes offer the past seller. Consent opens an empty chat with an editable prompt.
+    void pastSellers() throws Exception {
+        go("ask","core");
+        EditText input=a.fields.get("askText");
+        runOnMainSync(()->{input.requestFocus();input.setText("Mangoes in Kinama");});
+        String past="";
+        for(int n=0;n<60 && past.isEmpty();n++){
+            waitForIdleSync();
+            past=action("pastSeller.");
+            if(past.isEmpty())SystemClock.sleep(100);
+        }
+        if(past.isEmpty())throw new AssertionError("No past seller");
+        find("","Nothing found right now");
+        find("","This seller sold it before. Would you like to ask if they have more?");
+        if(!action("matchChat.").isEmpty())throw new AssertionError("Sold-out listing offered as stock");
+        go(past,"chat");
+        if(!"Hello, do you have mango available now?".equals(a.fields.get("message").getText().toString()))
+            throw new AssertionError("Missing prefilled enquiry");
+        find("","Awaiting offer");
+        JSONArray blocks=a.view.getJSONArray("blocks");
+        for(int i=0;i<blocks.length();i++)
+            if("bubble".equals(blocks.getJSONObject(i).optString("kind")))throw new AssertionError("Enquiry sent without consent");
+        int before=a.state.getJSONArray("orders").length();
+        back("core");go(past,"chat");back("core");
+        if(a.state.getJSONArray("orders").length()!=before)throw new AssertionError("Duplicate past-seller enquiry");
+        report+=" ask/past-seller/consent";
+    }
     void keyboard(){
         runOnMainSync(()->{
             EditText name=a.fields.get("description");
@@ -313,6 +348,7 @@ public class AccessRunner extends Instrumentation {
                 back("more");
             }
             askUnderstanding();
+            pastSellers();
             result.putString("passed",report);finish(Activity.RESULT_OK,result);
         }catch(Throwable t){result.putString("failed",report+" "+t);finish(Activity.RESULT_CANCELED,result);}
     }

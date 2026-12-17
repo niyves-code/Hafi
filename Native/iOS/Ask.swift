@@ -7,6 +7,7 @@ struct AskComposer:View {
     @FocusState private var focus:String?
     @State private var enquiry: String?
     @State private var showChat = false
+    @State private var prefill: (room: String, text: String)?
     @Environment(\.dynamicTypeSize) private var size
     private var desk:Desk {market.desk}
     private func manual<T>(_ path:WritableKeyPath<AskDraft,T>,_ label:String)->Binding<T>{
@@ -121,7 +122,52 @@ struct AskComposer:View {
         }.askCard()
     }
     @ViewBuilder private var suggestions:some View {
-        let matches = draft.reviewed == draft.fingerprint ? market.matches(draft) : []
+        // Only a finished analysis of the current draft can report a stock miss.
+        let outcome = draft.reviewed == draft.fingerprint ? market.askOutcome(draft) : .unresolved
+        switch outcome {
+        case .found(let matches): found(matches)
+        case .nothingFound(let sellers): fallback(sellers)
+        case .noOpenings:
+            Label("No open times nearby for this service. Try a later time or another area.", systemImage: "calendar")
+                .font(.subheadline).askCard()
+        case .unresolved: EmptyView()
+        }
+    }
+    private func fallback(_ sellers: [PastSeller]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Nothing found right now").font(.headline).accessibilityIdentifier("nothingFound")
+            if sellers.isEmpty {
+                Text("No nearby seller has sold this before. Edit your Ask or try another area.").font(.footnote)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Button("Edit Ask") { focus = "request" }
+                    Spacer()
+                    Button("Change area") { focus = "address" }
+                }.font(.subheadline.bold())
+            }
+            ForEach(sellers) { past in
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(past.shop).font(.headline)
+                    Text(market.reputation(past.seller) + " · " + past.distanceLabel).font(.subheadline)
+                    Text("This seller sold it before. Would you like to ask if they have more?").font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button {
+                        focus = nil
+                        capture.cancel()
+                        enquiry = ChatService.askPastSeller(&market, id: past.id, draft: draft)
+                        prefill = enquiry.map { ($0, ChatService.pastSellerPrompt(draft)) }
+                        showChat = enquiry != nil
+                        if !showChat { market.desk.warning = "This seller is no longer available. Review your Ask." }
+                    } label: {
+                        Label("Ask if they have more", systemImage: "message")
+                    }.font(.subheadline.bold()).accessibilityIdentifier("pastSellerChat")
+                        .accessibilityLabel("Ask " + past.shop + " if they have more")
+                }
+            }
+        }.askCard()
+    }
+    @ViewBuilder private func found(_ matches: [Match]) -> some View {
         if !matches.isEmpty {
             VStack(alignment:.leading,spacing:14) {
                 Label("AI suggested",systemImage:"sparkles").font(.headline).foregroundStyle(Color.hafi)
@@ -133,6 +179,7 @@ struct AskComposer:View {
                         focus = nil
                         capture.cancel()
                         enquiry = ChatService.enquire(&market, id: match.id)
+                        prefill = nil
                         showChat = enquiry != nil
                         if !showChat { market.desk.warning = "Listing unavailable. Try another seller." }
                     } label: {
@@ -169,7 +216,7 @@ struct AskComposer:View {
             }.disabled(capture.listening)
             Text("Local demo · Responses are simulated").font(.caption).foregroundStyle(.secondary)
         }.padding(.horizontal,18).padding(.bottom,22)
-            .sheet(isPresented: $showChat) { ChatsView(market: $market, selected: enquiry) }
+            .sheet(isPresented: $showChat) { ChatsView(market: $market, selected: enquiry, prefill: prefill) }
             .task(id: revision) { [revision] in await analyze(revision) }
             .onChange(of: draft.language) { _, _ in capture.stop() }
         .onDisappear {capture.cancel()}

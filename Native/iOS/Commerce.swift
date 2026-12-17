@@ -76,6 +76,9 @@ struct ShopHome:View {
     @State private var removing:Listing?
     @State private var viewing: Match?
     @State private var near: String?
+    @State private var enquiry: String?
+    @State private var prefill: (room: String, text: String)?
+    @State private var showChat = false
     private var results: [Match] { market.rankedSearch(query, area: near, filter: filter) }
     var body:some View {
         List {
@@ -97,6 +100,7 @@ struct ShopHome:View {
                     ContentUnavailableView("Listing unavailable", systemImage: "storefront")
             }
         }
+            .sheet(isPresented: $showChat) { ChatsView(market: $market, selected: enquiry, prefill: prefill) }
         .confirmationDialog("Remove this listing?",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),titleVisibility:.visible,presenting:removing){item in
             Button("Remove",role:.destructive){market.shop.listings.removeAll{$0.id==item.id}}
         }
@@ -136,6 +140,25 @@ struct ShopHome:View {
         }
         Button("Nearby Asks",systemImage:"location"){reply(-1)}
     }
+    @ViewBuilder private func pastSellers(_ sellers: [PastSeller]) -> some View {
+        Text("Nothing found right now").font(.headline)
+        if sellers.isEmpty { Text("No nearby seller has sold this before. Edit your search or try another area.") }
+        ForEach(sellers) { past in
+            VStack(alignment: .leading, spacing: 6) {
+                Text(past.shop).font(.headline)
+                Text(market.reputation(past.seller) + " · " + past.distanceLabel).font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("This seller sold it before. Would you like to ask if they have more?").font(.subheadline)
+                Button("Ask if they have more", systemImage: "message") {
+                    let draft = market.searchDraft(query, area: near, filter: filter)
+                    enquiry = ChatService.askPastSeller(
+                        &market, id: past.id, draft: draft, browsing: true, filter: filter)
+                    prefill = enquiry.map { ($0, ChatService.pastSellerPrompt(draft)) }
+                    showChat = enquiry != nil
+                }.accessibilityLabel("Ask " + past.shop + " if they have more")
+            }.padding(.vertical, 4)
+        }
+    }
     @ViewBuilder private var buyerSections:some View {
         Section {
             VStack(alignment:.leading,spacing:5){
@@ -157,9 +180,15 @@ struct ShopHome:View {
                     get: { near ?? market.me.account.area }, set: { near = $0 }
                 )
             ).accessibilityLabel("Near")
-            let matches = results
+            let outcome = market.searchOutcome(query, area: near, filter: filter)
+            let matches: [Match] = if case .found(let list) = outcome { list } else { [] }
+            switch outcome {
+            case .found: EmptyView()
+            case .nothingFound(let sellers): pastSellers(sellers)
+            case .noOpenings: Text("No open times nearby for this service. Try a later time or another area.")
+            case .unresolved: Text("No matches. Try another area or clear the filters.")
+            }
             if matches.isEmpty {
-                Text("No matches. Try another area or clear the filters.")
                 Button("Reset search") {
                     query = ""
                     near = nil

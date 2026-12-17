@@ -99,6 +99,42 @@ enum ChatService {
         return thread
     }
 
+    // Opens only on the buyer's consent, from a row still on the fallback list. It sends nothing,
+    // names no listing or price, and reuses one pending enquiry per seller, shop and item.
+    static func askPastSeller(
+        _ m: inout Market, id: String, draft: AskDraft, browsing: Bool = false, filter: RateFilter = RateFilter(),
+        today: Int = Days.today
+    ) -> String? {
+        guard
+            case .nothingFound(let sellers) = MatchingService.outcome(
+                m, draft: draft, browsing: browsing, filter: filter, today: today),
+            let past = sellers.first(where: { $0.id == id })
+        else { return nil }
+        let item = AIService.clean(draft.itemKey ?? "")
+        if let prior = m.desk.orders.first(where: {
+            $0.orderOnly == true && $0.pending && $0.direct == past.seller && $0.targetShop == past.branch
+                && $0.quotes.first?.listingID == nil && AIService.clean($0.itemKey ?? "") == item
+        }), let thread = prior.quotes.first?.thread {
+            markRead(&m, thread)
+            return thread
+        }
+        let thread = UUID().uuidString
+        let shop = ShopService.get(m, past.seller, past.branch)
+        let quote = Quote(shop: past.shop, total: 0, minutes: 0, thread: thread, seller: past.seller, km: past.km)
+        let enquiry = Request(
+            part: item.capitalized, amount: draft.count, area: shop["area"], due: draft.urgency, quotes: [quote],
+            orderOnly: true, enquiryKey: UUID().uuidString, key: UUID().uuidString, direct: past.seller,
+            category: draft.category, targetShop: past.branch, itemKey: draft.itemKey, unit: draft.unit)
+        m.desk.orders.append(enquiry)
+        return thread
+    }
+
+    // Prefilled in the composer. The buyer edits and sends it.
+    static func pastSellerPrompt(_ draft: AskDraft) -> String {
+        let item = AIService.clean(draft.itemKey ?? "")
+        return "Hello, do you have " + (item.isEmpty ? "this" : item) + " available now?"
+    }
+
     static func open(_ m:inout Market,_ index:Int)->String? {
         guard let r=m.desk.selected,r.quotes.indices.contains(index),let seller=r.quotes[index].seller,seller != m.current else{return nil}
         let id=r.quotes[index].thread ?? UUID().uuidString

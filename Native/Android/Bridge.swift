@@ -122,10 +122,42 @@ private struct Screen: Codable {
             }
             return true
         }
+        if key.hasPrefix("pastSeller.") {
+            let id = String(key.dropFirst("pastSeller.".count))
+            openPastSeller(ChatService.askPastSeller(&market, id: id, draft: core.draft), core.draft, origin: "core")
+            if page != "chat" { core.warning = "This seller is no longer available. Review your Ask." }
+            return true
+        }
         return [
             "interpret", "dictated", "located", "attached", "removePhoto", "voiceLanguage", "category", "urgency",
             "submit",
         ].contains(key)
+    }
+    // The buyer consented by tapping. The prompt waits in the message field until they send it.
+    mutating func openPastSeller(_ room: String?, _ request: AskDraft, origin: String) {
+        guard let room else { return }
+        thread = room
+        chatOrigin = origin
+        page = "chat"
+        let empty = ChatService.room(market, room)?.messages.isEmpty ?? true
+        draft = empty ? ["message": ChatService.pastSellerPrompt(request)] : [:]
+    }
+    func pastSellerBlocks(_ outcome: SearchOutcome, action: String, empty: String) -> [Block] {
+        switch outcome {
+        case .found, .unresolved: return []
+        case .noOpenings:
+            return [Block("note", "No open times nearby for this service. Try a later time or another area.")]
+        case .nothingFound(let sellers):
+            var b = [Block("card", "Nothing found right now", sellers.isEmpty ? empty : "")]
+            for past in sellers {
+                let detail =
+                    market.reputation(past.seller) + " · " + past.distanceLabel
+                    + "\nThis seller sold it before. Would you like to ask if they have more?"
+                b.append(Block("card", past.shop, detail))
+                b.append(Block("link", "Ask if they have more", "", action + past.id))
+            }
+            return b
+        }
     }
     func attachment(_ inputs:[String:String])->Attachment? {
         guard let file=inputs["result"],!file.contains("/") else{return nil}
@@ -154,7 +186,12 @@ private struct Screen: Codable {
         b.append(Block("field",d.label("Quantity"),d.quantity,"qty"))
         b.append(Block("field", d.label("Minimum budget") + " · BIF", d.low, "low"))
         b.append(Block("field", d.label("Maximum budget") + " · BIF", d.high, "high"))
-        let matches=market.matches(d)
+        // Only a finished analysis of the current draft can report a stock miss.
+        let outcome = d.reviewed == d.fingerprint ? market.askOutcome(d) : .unresolved
+        b += pastSellerBlocks(
+            outcome, action: "pastSeller.",
+            empty: "No nearby seller has sold this before. Edit your Ask or try another area.")
+        let matches: [Match] = if case .found(let list) = outcome { list } else { [] }
         if !matches.isEmpty {
             b.append(Block("note", "AI suggested · Tap a listing to chat, or send your Ask to nearby sellers."))
             for match in matches {
@@ -256,6 +293,15 @@ private struct Screen: Codable {
         }
         if page != "core" {for (k,v) in inputs where !["result","nameHint","red","green","blue","core","secret","otp"].contains(k){draft[k]=v}}
         func text(_ name:String)->String {(draft[name] ?? "").trimmingCharacters(in:.whitespacesAndNewlines)}
+        if page == "shop" && buyer && k.hasPrefix("pastShop.") {
+            let request = market.searchDraft(shopQuery, area: shopArea, filter: priceFilter)
+            let id = String(k.dropFirst("pastShop.".count))
+            let room = ChatService.askPastSeller(
+                &market, id: id, draft: request, browsing: true, filter: priceFilter)
+            openPastSeller(room, request, origin: "shop")
+            if room == nil { error = "This seller is no longer available. Refresh your search." }
+            return
+        }
         if profileAction(k,index,inputs){return}
         if handleDocument(k,index,inputs){return}
         let names=[text("first"),text("middle"),text("last")]
@@ -674,8 +720,12 @@ private struct Screen: Codable {
                 button("Search","shopSearch",link:true)
                 if priceFilter.active {button("Clear filters","resetPrices",link:true)}
                 if !priceFilter.valid {note("Check your budget range.")}
-                let matches = market.rankedSearch(shopQuery, area: shopArea, filter: priceFilter)
-                if matches.isEmpty { note("No matches. Try another area or clear the filters.") }
+                let outcome = market.searchOutcome(shopQuery, area: shopArea, filter: priceFilter)
+                let matches: [Match] = if case .found(let list) = outcome { list } else { [] }
+                if case .unresolved = outcome { note("No matches. Try another area or clear the filters.") }
+                b += pastSellerBlocks(
+                    outcome, action: "pastShop.",
+                    empty: "No nearby seller has sold this before. Edit your search or try another area.")
                 let visible = market.visible
                 for match in matches {
                     guard let index = visible.firstIndex(where: { $0.0 == match.seller && $0.1.id == match.item.id })
