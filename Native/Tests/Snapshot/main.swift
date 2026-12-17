@@ -228,7 +228,7 @@ func scenario() -> (steps: [Step], fixtures: [String: Market]) {
             "matches": found.map {
                 [
                     "shop": $0.quote.shop, "total": $0.quote.total, "reason": $0.quote.reason ?? "",
-                    "score": $0.score, "days": $0.days, "warning": $0.warning ?? "",
+                    "score": $0.score, "distance": $0.distanceLabel, "warning": $0.warning ?? "",
                 ]
             }
         ])
