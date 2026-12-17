@@ -1297,3 +1297,166 @@ do {
         "Past sellers passed sold out, newest first, repeats, baskets, renames, units, exclusions, legacy data, consent and privacy."
     )
 }
+// Feature 5: listing creation from a spoken or typed offer.
+do {
+    let ai = LocalAIProvider()
+    func parse(_ text: String, photo: String? = nil) -> ListingInterpretation {
+        let clue = photo.map {
+            AskInput.PhotoClue(category: AIService.category($0), item: LocalAIProvider.item(in: $0))
+        }
+        return ai.listing(ListingInput(text: text, photo: clue))
+    }
+    let mango = parse("Mangoes, 500 each")
+    precondition(mango.name == "Mangoes" && mango.price == 500 && mango.unit == "piece" && mango.stock == nil)
+    precondition(mango.itemKey == "mango" && mango.category == "Groceries" && mango.service == false)
+    precondition(mango.missing == [.stock])
+    let stocked = parse("Mangoes, 500 each, 40 in stock")
+    precondition(stocked.price == 500 && stocked.stock == 40 && stocked.missing.isEmpty)
+    // Price versus count. A naked number is neither.
+    let counted = parse("I have 40 mangoes at 500 each")
+    precondition(counted.name == "Mangoes" && counted.stock == 40 && counted.price == 500)
+    let swapped = parse("500 mangoes, 40 BIF each")
+    precondition(swapped.stock == 500 && swapped.price == 40)
+    let rice = parse("Rice 2,000 per kg, 50 kg available")
+    precondition(rice.name == "Rice" && rice.price == 2000 && rice.unit == "kg" && rice.stock == 50)
+    let naked = parse("Mangoes 500")
+    precondition(naked.price == nil && naked.stock == nil && naked.missing == [.price, .stock])
+    let french = parse("Mangues 500 FBu la pièce, 30 en stock")
+    precondition(french.price == 500 && french.unit == "piece" && french.stock == 30)
+    let swahili = parse("Maembe 500 kila moja, nina 25")
+    precondition(swahili.itemKey == "mango" && swahili.price == 500 && swahili.stock == 25)
+    // Zero stock is an answer, not a missing value.
+    precondition(parse("Mangoes, 500 each, none left").stock == 0)
+    precondition(parse("Mangoes 500 each, 0 in stock").missing.isEmpty)
+    // The spoken item wins over a photo and raises a check. A photo alone names the item.
+    let conflict = parse("Mangoes, 500 each", photo: "rice.jpg")
+    precondition(conflict.name == "Mangoes" && conflict.itemKey == "mango" && conflict.conflict == "rice")
+    let pictured = parse("", photo: "rice.jpg")
+    precondition(pictured.name == "Rice" && pictured.itemKey == "rice" && pictured.missing == [.price, .stock])
+    let plumber = parse("Plumber, 15000 per hour")
+    precondition(plumber.service == true && plumber.price == 15000 && plumber.unit == "hour")
+    precondition(plumber.missing.isEmpty)
+
+    // The editor draft fills fields, keeps corrections and publishes nothing.
+    var m = Market(today: end)
+    m.installOrderSamples(now: Double(end * 86400))
+    let seller = m.members.firstIndex { $0.profile.name == "Odette Niyonzima" }!
+    m.current = seller
+    let untouched = m
+    var listing = Listing()
+    precondition(listing.stockField == "" && Listing(name: "Rice", stock: nil).stockField == "20")
+    var price = String(listing.price)
+    var stock = listing.stockField
+    var offer = ListingDraft(listing, price: price, stock: stock)
+    precondition(offer.question == "What are you selling?" && !offer.needsReview)
+    // Denied or cancelled dictation leaves the text empty. Nothing is suggested.
+    AIService.prefill(&offer, listing: &listing, price: &price, stock: &stock)
+    precondition(offer.suggested.isEmpty && listing.name.isEmpty && price == "0" && listing.service)
+    offer.text = "Mangoes, 500 each"
+    AIService.prefill(&offer, listing: &listing, price: &price, stock: &stock)
+    precondition(listing.name == "Mangoes" && price == "500" && listing.unit == "piece" && !listing.service)
+    precondition(stock.isEmpty && offer.suggested == ["Name", "Price", "Unit", "Type"])
+    precondition(offer.question == "How many are in stock?" && offer.problem == "How many are in stock?")
+    precondition(listing.itemKey == "mango" && listing.category == "Groceries")
+    // Manual corrections survive another dictation.
+    price = "450"
+    listing.name = "Ripe mangoes"
+    offer.text = "Mangoes, 500 each, 40 in stock"
+    AIService.prefill(&offer, listing: &listing, price: &price, stock: &stock)
+    precondition(listing.name == "Ripe mangoes" && price == "450" && stock == "40")
+    precondition(offer.manual == ["Name", "Price"] && offer.suggested == ["Unit", "Type", "Stock"])
+    precondition(offer.problem == nil && offer.question.isEmpty)
+    // A suggestion the new text no longer supports is cleared, never kept as an invented count.
+    offer.text = "Mangoes 500 each"
+    AIService.prefill(&offer, listing: &listing, price: &price, stock: &stock)
+    precondition(stock.isEmpty && offer.problem == "How many are in stock?")
+    offer.text = "Mangoes 500 each, 40 in stock"
+    AIService.prefill(&offer, listing: &listing, price: &price, stock: &stock)
+    precondition(stock == "40" && offer.needsReview)
+    precondition(offer.summary == "Ripe mangoes · 450 BIF per piece · 40 in stock")
+    // A photo of something else raises a check without replacing the spoken item.
+    listing.photo = AIService.photo(file: "p.jpg", name: "rice.jpg", red: 0, green: 0, blue: 0)
+    AIService.prefill(&offer, listing: &listing, price: &price, stock: &stock)
+    precondition(offer.conflict == "The photo looks like rice. Check the name." && listing.itemKey == "mango")
+    listing.photo = nil
+    AIService.prefill(&offer, listing: &listing, price: &price, stock: &stock)
+    precondition(offer.conflict.isEmpty)
+    // Zero stock is accepted.
+    var zero = Listing()
+    var zeroPrice = "0"
+    var zeroStock = ""
+    var zeroOffer = ListingDraft(zero, price: zeroPrice, stock: zeroStock)
+    zeroOffer.text = "Mangoes, 500 each, 0 in stock"
+    AIService.prefill(&zeroOffer, listing: &zero, price: &zeroPrice, stock: &zeroStock)
+    precondition(zeroStock == "0" && zeroOffer.problem == nil)
+    // An existing listing's values count as the seller's own.
+    var rental = Listing(
+        name: "Office rental", summary: "Room", details: "Room",
+        rates: [ServiceRate(unit: .day, price: 50000, tax: 0)], price: 0)
+    let rates = rental.rates
+    var rentalPrice = "0"
+    var rentalStock = rental.stockField
+    var rentalOffer = ListingDraft(rental, price: rentalPrice, stock: rentalStock)
+    rentalOffer.text = "Mangoes 60000 per day, 5 in stock"
+    AIService.prefill(&rentalOffer, listing: &rental, price: &rentalPrice, stock: &rentalStock)
+    precondition(rental.name == "Office rental" && rental.service && rental.rates == rates && rentalPrice == "0")
+    // Cancelling discards the draft. Nothing reached the store.
+    precondition(m == untouched)
+
+    // Saving needs the seller's own branch. Matching needs an open, complete shop.
+    listing.price = Int(price)!
+    listing.stock = Int(stock)!
+    (listing.summary, listing.details) = AIService.describe(listing, area: "Kinama")
+    var wrong = listing
+    wrong.walletShop = "missing-branch"
+    precondition(!m.canSave(wrong))
+    m.save(wrong)
+    precondition(m == untouched)
+    let key = WalletService.primary
+    m.members[seller].shops?[key]?.status = 1
+    m.save(listing)
+    let saved = m.shop.listings.first { $0.id == listing.id }!
+    precondition(saved.itemKey == "mango" && saved.category == "Groceries" && saved.stockChecked != nil)
+    m.current = 0
+    var ask = AskDraft(text: "mangoes in Kinama")
+    AIService.suggest(&ask)
+    func listed(_ id: String) -> Bool {
+        guard case .found(let results) = m.askOutcome(ask, today: end) else { return false }
+        return results.contains { $0.item.id == id }
+    }
+    precondition(!listed(listing.id))
+    m.members[seller].shops?[key]?.status = 0
+    precondition(listed(listing.id))
+    let holder = m.members[seller].shops?[key]?.holder ?? ""
+    m.members[seller].shops?[key]?.holder = ""
+    precondition(!listed(listing.id))
+    m.members[seller].shops?[key]?.holder = holder
+    precondition(listed(listing.id))
+    // A sold-out listing is saved but never matched. A photo clue matches a vaguely named listing.
+    m.current = seller
+    var empty = listing
+    empty.id = "zero-mangoes"
+    empty.stock = 0
+    m.save(empty)
+    var fruit = listing
+    fruit.id = "fruit"
+    fruit.name = "Fresh fruit"
+    fruit.itemKey = "mango"
+    m.save(fruit)
+    var renamed = listing
+    renamed.id = "renamed"
+    renamed.name = "Rice"
+    m.save(renamed)
+    precondition(m.shop.listings.first { $0.id == "renamed" }?.itemKey == "rice")
+    m.current = 0
+    precondition(!listed("zero-mangoes") && listed("fruit") && !listed("renamed"))
+    // Older stores decode without the new fields.
+    var plain = try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as! [String: Any]
+    plain["itemKey"] = nil
+    plain["category"] = nil
+    let legacy = try JSONDecoder().decode(Listing.self, from: JSONSerialization.data(withJSONObject: plain))
+    precondition(legacy.itemKey == nil && legacy.category == nil && legacy.name == saved.name)
+    print(
+        "Listing creation passed the mango example, stock, price versus count, languages, photos, corrections, review and publication."
+    )
+}

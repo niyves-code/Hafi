@@ -26,6 +26,9 @@ private struct Screen: Codable {
     var draft=[String:String]()
     var phone="",token="",error=""
     var listing=Listing()
+    // Unsaved suggestions from the seller's offer. Saving them needs one explicit confirmation.
+    var offer = ListingDraft()
+    var reviewing = false
     var rateEdit:RateDraft?,pricingID:String?
     var priceFilter=RateFilter()
     var shopArea: String?
@@ -164,6 +167,21 @@ private struct Screen: Codable {
         return AIService.photo(
             file: file, name: inputs["nameHint"] ?? "", red: Int(inputs["red"] ?? "") ?? 0,
             green: Int(inputs["green"] ?? "") ?? 0, blue: Int(inputs["blue"] ?? "") ?? 0)
+    }
+    // Reads the editor fields so corrections count, then fills only what the seller hasn't set.
+    mutating func prefillListing() {
+        func text(_ name: String) -> String { (draft[name] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        listing.name = text("name")
+        listing.unit = text("unit")
+        var price = text("price")
+        var stock = text("stock")
+        offer.text = text("listingOffer")
+        AIService.prefill(&offer, listing: &listing, price: &price, stock: &stock)
+        draft["name"] = listing.name
+        draft["unit"] = listing.unit ?? ""
+        draft["price"] = price
+        draft["stock"] = stock
+        reviewing = false
     }
     var askBlocks:[Block] {
         let d=core.draft
@@ -379,7 +397,13 @@ private struct Screen: Codable {
         case "edit","add":
             listing=k=="add" ? Listing():market.shop.listings[index]
             if k=="add" && market.shop.billing.qualified{listing.rate=ShopService.get(market,market.current).tax}
-            draft=["stock":String(listing.remaining),"unit":listing.unit ?? "","discount":String(listing.discount ?? 0),"name":listing.name,"summary":listing.summary,"description":listing.details,"price":String(listing.price),"rate":listing.percent]
+            draft = [
+                "stock": listing.stockField, "unit": listing.unit ?? "", "discount": String(listing.discount ?? 0),
+                "name": listing.name, "summary": listing.summary, "description": listing.details,
+                "price": String(listing.price), "rate": listing.percent,
+            ]
+            offer = ListingDraft(listing, price: draft["price"] ?? "", stock: draft["stock"] ?? "")
+            reviewing = false
             page="editor"
         case "chat":
             if let id=ChatService.open(&market,index){thread=id;chatOrigin="core";page="chat";draft=[:]}
@@ -434,7 +458,16 @@ private struct Screen: Codable {
             if page=="chat"{if let p=attachment(inputs){_=ChatService.send(&market,thread,photo:p)}}
             else if page=="profile"{market.shop.avatar=attachment(inputs)}
             else if page=="rating"{reviewPhoto=attachment(inputs)}else{listing.photo=attachment(inputs)}
+            if page == "editor" { prefillListing() }
         case "removePhoto":if page=="profile"{market.shop.avatar=nil}else if page=="rating"{reviewPhoto=nil}else{listing.photo=nil}
+            if page == "editor" { prefillListing() }
+        case "dictated" where page == "editor":
+            let spoken = inputs["result"] ?? ""
+            draft["listingOffer"] = [text("listingOffer"), spoken].filter { !$0.isEmpty }.joined(separator: " ")
+            prefillListing()
+        case "prefill": prefillListing()
+        case "voiceLanguage" where page == "editor": core.draft.language = index
+        case "keepEditing": reviewing = false
         case "shopSearch":shopQuery=text("query")
         case "favorites":page=k
         case "heart","bookmark":market.toggleSave(index,favorite:k=="heart")
@@ -484,19 +517,40 @@ private struct Screen: Codable {
                 let d=ShopService.get(market,market.current,shops[index].id)
                 if listing.name.isEmpty{draft["rate"]=d.billing.qualified ? d["rate"]:"0"}
             }
-        case "kind":listing.service=index==0
+        case "kind":
+            listing.service = index == 0
+            reviewing = false
         case "availability":listing.available.toggle()
         case "publish":listing.enabled.toggle()
         case "saveListing":
             listing.name=text("name");listing.summary=text("summary");listing.details=text("description")
             listing.unit=text("unit");listing.discount=text("discount").isEmpty ? 0:Int(text("discount")) ?? -1
+            offer.observe(listing, price: text("price"), stock: text("stock"))
             listing.price=Int(text("price")) ?? -1;listing.rate=Listing.parseRate(text("rate")) ?? -1
+            if let problem = offer.problem {
+                reviewing = false
+                error = problem
+                return
+            }
             if !listing.service {
                 guard let count=Int(text("stock")),(market.reserved(listing.id)...999999999).contains(count) else{error="Check stock and pending orders.";return}
                 listing.stock=count
             }
             listing.syncBasePrice()
-            if market.canSave(listing) {market.save(listing);page="shop";draft=[:]}else{error="Check price, tax and stock. Keep the listing type for open orders."}
+            guard market.canSave(listing) else {
+                reviewing = false
+                error = "Check price, tax and stock. Keep the listing type for open orders."
+                return
+            }
+            // AI suggestions are saved only after the seller confirms the summary.
+            if offer.needsReview && !reviewing {
+                reviewing = true
+                return
+            }
+            market.save(listing)
+            reviewing = false
+            page = "shop"
+            draft = [:]
         case "toggle":market.shop.listings[index].enabled.toggle()
         case "remove":if market.inUse(market.shop.listings[index].id){error="Finish open orders before removing this listing."}else{market.shop.listings.remove(at:index)}
         case "details":
@@ -748,6 +802,18 @@ private struct Screen: Codable {
             }
         case "editor":
             hero("Listing","Edit your service or product")
+            field("Describe what you sell", "listingOffer")
+            b.append(
+                Block(
+                    "tools", AIService.languages[core.draft.language], "", "offer", AIService.languages,
+                    core.draft.language))
+            button("Fill listing", "prefill", link: true)
+            if !offer.question.isEmpty { note(offer.question) }
+            if !offer.conflict.isEmpty { note(offer.conflict) }
+            let suggested = ["Name", "Price", "Unit", "Stock", "Type"].filter { offer.suggested.contains($0) }
+            if !suggested.isEmpty {
+                note("AI suggested · " + suggested.joined(separator: ", ").lowercased() + ". Check before saving.")
+            }
             choice("Type","kind",["Service","Goods"],listing.service ? 0:1)
             let shops=WalletService.shops(market)
             if shops.count>1 {
@@ -772,7 +838,13 @@ private struct Screen: Codable {
                 field("Price before tax · BIF","price");field("Unit (e.g. hour, bag)","unit");field("Discount per unit · FBu","discount");field("Taxes · %","rate")
             }
             toggle("Available","availability",listing.available);toggle("Listing enabled","publish",listing.enabled)
-            button("Save listing","saveListing")
+            if reviewing {
+                note("Check before saving · " + offer.summary)
+                button("Confirm and save", "saveListing")
+                button("Keep editing", "keepEditing", link: true)
+            } else {
+                button("Save listing", "saveListing")
+            }
         case "details":
             let (seller,item)=market.visible[selected],provider=ShopService.provider(market,seller,item.walletShop ?? WalletService.primary)
             hero(item.name,provider.name+" · "+provider.area)

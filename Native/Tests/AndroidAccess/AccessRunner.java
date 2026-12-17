@@ -132,6 +132,27 @@ public class AccessRunner extends Instrumentation {
         if(a.state.getJSONArray("orders").length()!=before)throw new AssertionError("Duplicate past-seller enquiry");
         report+=" ask/past-seller/consent";
     }
+    String value(String field){return a.fields.get(field).getText().toString();}
+    // A dictated offer fills the editor. The missing count is asked for and only a confirmed review saves.
+    void listingOffer() throws Exception {
+        go("shop","shop");act("role",0);check("shop");
+        go("add","editor");
+        find("","What are you selling?");find("offer","");
+        runOnMainSync(()->{a.extra.put("result","Mangoes, 500 each");a.apply("dictated",0);});
+        waitForIdleSync();check("editor");
+        if(!value("listingOffer").equals("Mangoes, 500 each")||!value("name").equals("Mangoes")||
+                !value("price").equals("500")||!value("unit").equals("piece")||!value("stock").isEmpty())
+            throw new AssertionError("Offer did not fill the editor");
+        find("","How many are in stock?");
+        runOnMainSync(()->{a.fields.get("summary").setText("Fresh mangoes");a.fields.get("description").setText("Ripe mangoes");});
+        go("saveListing","editor");find("","How many are in stock?");
+        runOnMainSync(()->a.fields.get("stock").setText("40"));
+        go("saveListing","editor");
+        find("","Check before saving · Mangoes · 500 BIF per piece · 40 in stock");
+        find("saveListing","Confirm and save");
+        go("saveListing","shop");find("edit","Mangoes");
+        report+=" listing/offer/review";
+    }
     void keyboard(){
         runOnMainSync(()->{
             EditText name=a.fields.get("description");
@@ -349,6 +370,7 @@ public class AccessRunner extends Instrumentation {
             }
             askUnderstanding();
             pastSellers();
+            listingOffer();
             result.putString("passed",report);finish(Activity.RESULT_OK,result);
         }catch(Throwable t){result.putString("failed",report+" "+t);finish(Activity.RESULT_CANCELED,result);}
     }

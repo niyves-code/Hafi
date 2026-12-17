@@ -50,6 +50,69 @@ struct AskDraft:Codable,Equatable {
     }
 }
 
+// The listing editor's unsaved suggestions. Nothing here saves or publishes a listing.
+struct ListingDraft: Codable, Equatable {
+    var text = ""
+    var name = "", price = "", unit = "", stock = ""
+    var service = true, timed = false
+    var photo: Attachment?
+    var itemKey: String?, category: String?
+    var manual = Set<String>(), suggested = Set<String>()
+    var conflict = ""
+    private static let fields: [(String, WritableKeyPath<ListingDraft, String>)] = [
+        ("Name", \.name), ("Price", \.price), ("Unit", \.unit), ("Stock", \.stock),
+    ]
+
+    init() {}
+
+    // An existing listing's values are the seller's own. Dictation fills only what is empty.
+    init(_ listing: Listing, price: String, stock: String) {
+        observe(listing, price: price, stock: stock)
+        manual = []
+        guard !listing.name.isEmpty else { return }
+        manual = ["Name", "Type"]
+        for (key, path) in Self.fields where !self[keyPath: path].isEmpty && self[keyPath: path] != "0" {
+            manual.insert(key)
+        }
+    }
+
+    mutating func edit(_ key: String) {
+        manual.insert(key)
+        suggested.remove(key)
+    }
+
+    // A field that differs from the last suggestion was corrected by the seller.
+    mutating func observe(_ listing: Listing, price: String, stock: String) {
+        let values = ["Name": listing.name, "Price": price, "Unit": listing.unit ?? "", "Stock": stock]
+        for (key, path) in Self.fields where values[key] != self[keyPath: path] {
+            self[keyPath: path] = values[key] ?? ""
+            edit(key)
+        }
+        if listing.service != service {
+            service = listing.service
+            edit("Type")
+        }
+        timed = listing.timed
+        photo = listing.photo
+    }
+
+    var problem: String? { !service && Int(stock) == nil ? "How many are in stock?" : nil }
+    var question: String {
+        if name.trimmingCharacters(in: .whitespaces).isEmpty { return "What are you selling?" }
+        if !timed && (price.isEmpty || price == "0" && !manual.contains("Price")) {
+            return "What is the price" + (unit.isEmpty ? "?" : " per \(unit)?")
+        }
+        return problem ?? ""
+    }
+    var needsReview: Bool { !suggested.isEmpty }
+    var summary: String {
+        var parts = [name]
+        if !timed, let amount = Int(price) { parts.append(Desk().money(amount) + (unit.isEmpty ? "" : " per " + unit)) }
+        if !service { parts.append(stock + " in stock") }
+        return parts.joined(separator: " · ")
+    }
+}
+
 // Deterministic preview. Only scoped history and public offers reach matching.
 // A future implementation should delegate to an authenticated server, never ship keys.
 enum AIService {
@@ -213,6 +276,48 @@ enum AIService {
             d.enquiryKey = nil
         }
         d.reviewed = d.fingerprint
+    }
+    // Fills editor fields the seller hasn't corrected. Service duration prices are never touched.
+    static func prefill(
+        _ d: inout ListingDraft, listing: inout Listing, price: inout String, stock: inout String,
+        provider: any AIProvider = LocalAIProvider()
+    ) {
+        d.observe(listing, price: price, stock: stock)
+        let clue = d.photo.map { AskInput.PhotoClue(category: $0.hint, item: $0.itemKey) }
+        let result = provider.listing(ListingInput(text: redacted(d.text), photo: clue))
+        func fill(_ key: String, _ path: WritableKeyPath<ListingDraft, String>, _ value: String?) {
+            guard !d.manual.contains(key) else { return }
+            if let value, !value.isEmpty {
+                d[keyPath: path] = value
+                d.suggested.insert(key)
+            } else if d.suggested.remove(key) != nil {
+                d[keyPath: path] = ""
+            }
+        }
+        fill("Name", \.name, result.name)
+        if !d.manual.contains("Name") {
+            d.itemKey = result.itemKey.isEmpty ? nil : result.itemKey
+            d.category = result.category == "Other" ? nil : result.category
+        }
+        if !d.manual.contains("Type"), !d.timed, let service = result.service {
+            d.service = service
+            d.suggested.insert("Type")
+        }
+        if !d.timed {
+            fill("Price", \.price, result.price.map(String.init))
+            fill("Unit", \.unit, result.unit)
+        }
+        if !d.service { fill("Stock", \.stock, result.stock.map(String.init)) }
+        d.conflict = result.conflict.map { "The photo looks like \($0). Check the name." } ?? ""
+        listing.name = d.name
+        if !(d.unit.isEmpty && (listing.unit ?? "").isEmpty) { listing.unit = d.unit }
+        listing.service = d.service
+        if !d.manual.contains("Name") {
+            listing.itemKey = d.itemKey
+            listing.category = d.category
+        }
+        price = d.price
+        stock = d.stock
     }
     static func describe(_ item:Listing,area:String)->(String,String) {
         let name=item.name.trimmingCharacters(in:.whitespacesAndNewlines)

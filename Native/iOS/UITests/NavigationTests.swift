@@ -198,6 +198,63 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(heading.waitForExistence(timeout: 5))
     }
 
+    @MainActor func testListingFromOffer() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-HafiUITest", "-HafiSeedTest"]
+        app.launch()
+        let shop = app.tabBars.firstMatch.buttons["Shop"]
+        XCTAssertTrue(shop.waitForExistence(timeout: 8))
+        shop.tap()
+        let add = app.buttons["Add listing"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        add.tap()
+        // The seller types the offer. Name, price, unit and type fill. The count is asked for.
+        let offer = app.descendants(matching: .any)["listingOffer"].firstMatch
+        XCTAssertTrue(offer.waitForExistence(timeout: 5))
+        offer.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
+        offer.typeText("Mangoes, 500 each")
+        XCTAssertEqual(app.textFields["listingName"].firstMatch.value as? String, "Mangoes")
+        XCTAssertEqual(app.staticTexts["listingQuestion"].firstMatch.label, "How many are in stock?")
+        app.buttons["Done"].firstMatch.tap()
+        let generate = app.buttons["Generate with AI"].firstMatch
+        reach(generate, in: app, sheet: true)
+        generate.tap()
+        // The Form loads rows lazily. Reveal each field before reading it.
+        let price = app.textFields["listingPrice"].firstMatch
+        reach(price, in: app, sheet: true)
+        XCTAssertEqual(price.value as? String, "500")
+        let unit = app.textFields["listingUnit"].firstMatch
+        reach(unit, in: app, sheet: true)
+        XCTAssertEqual(unit.value as? String, "piece")
+        // No invented count: saving without one asks for it.
+        app.buttons["Save"].firstMatch.tap()
+        let invalid = app.alerts["Check this listing"]
+        XCTAssertTrue(invalid.waitForExistence(timeout: 4))
+        XCTAssertTrue(invalid.staticTexts["How many are in stock?"].exists)
+        invalid.buttons["OK"].tap()
+        let stock = app.textFields["listingStock"].firstMatch
+        reach(stock, in: app, sheet: true)
+        stock.tap()
+        stock.typeText("40")
+        app.buttons["Done"].firstMatch.tap()
+        // The first Save shows the summary. Only the confirmation saves.
+        app.buttons["Save"].firstMatch.tap()
+        let review = app.alerts["Check AI suggestions"]
+        XCTAssertTrue(review.waitForExistence(timeout: 4))
+        XCTAssertTrue(review.staticTexts["Mangoes · 500 BIF per piece · 40 in stock"].exists)
+        review.buttons["Keep editing"].tap()
+        let editor = app.navigationBars["Listing"]
+        XCTAssertTrue(review.waitForNonExistence(timeout: 4) && editor.exists)
+        app.buttons["Save"].firstMatch.tap()
+        XCTAssertTrue(review.waitForExistence(timeout: 4))
+        review.buttons["Save listing"].tap()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 5))
+        let saved = app.buttons["Manage Mangoes"]
+        reach(saved, in: app)
+        XCTAssertTrue(saved.exists)
+    }
+
     @MainActor func testLargeTextAccess() {
         let app=XCUIApplication()
         app.launchArguments=["-HafiUITest","-HafiSeedTest","-UIPreferredContentSizeCategoryName","UICTContentSizeCategoryAccessibilityXL"]
@@ -273,6 +330,10 @@ final class NavigationTests: XCTestCase {
         }
         func fill(_ element:XCUIElement,_ value:String) throws {
             try tap(element)
+            // A form can still be scrolling for the keyboard. Tap again until the field has focus.
+            for _ in 0..<3 where element.value(forKey: "hasKeyboardFocus") as? Bool != true {
+                element.tap()
+            }
             element.typeText(value)
         }
         try tap(app.segmentedControls.buttons["Sign Up"])

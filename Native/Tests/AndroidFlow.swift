@@ -227,6 +227,81 @@ import Foundation
         )
         let backToShop = try step("back")
         precondition(backToShop["route"] as? String == "shop")
+        // Feature 5: a seller describes an offer. Fields fill, corrections stay, a missing count is
+        // asked for, and nothing is saved until the seller confirms the summary.
+        state = askStart
+        func field(_ list: [[String: Any]], _ key: String) -> String? {
+            list.first { $0["kind"] as? String == "field" && $0["action"] as? String == key }?["detail"] as? String
+        }
+        func titled(_ list: [[String: Any]], _ title: String) -> Bool {
+            list.contains { $0["title"] as? String == title }
+        }
+        func market(_ response: [String: Any]) throws -> Market {
+            try JSONDecoder().decode(Market.self, from: Data((response["storage"] as! String).utf8))
+        }
+        let shopBefore = try market(try step("shop")).shop.listings
+        let editor = blocks(try step("add"))
+        precondition(field(editor, "listingOffer") == "" && field(editor, "stock") == nil)
+        precondition(
+            editor.contains { $0["kind"] as? String == "tools" && $0["action"] as? String == "offer" }
+                && titled(editor, "What are you selling?"))
+        // Denied or cancelled dictation returns no transcript and changes nothing.
+        let silent = blocks(try step("dictated"))
+        precondition(field(silent, "name") == "" && titled(silent, "What are you selling?"))
+        let french = blocks(try step("voiceLanguage", 1))
+        precondition(french.contains { $0["action"] as? String == "offer" && $0["index"] as? Int == 1 })
+        let filled = blocks(try step("dictated", 0, ["result": "Mangoes, 500 each"]))
+        precondition(field(filled, "listingOffer") == "Mangoes, 500 each" && field(filled, "name") == "Mangoes")
+        precondition(
+            field(filled, "price") == "500" && field(filled, "unit") == "piece" && field(filled, "stock") == "")
+        precondition(
+            titled(filled, "How many are in stock?")
+                && titled(filled, "AI suggested · name, price, unit, type. Check before saving."))
+        let uncounted = blocks(
+            try step("saveListing", 0, ["summary": "Fresh mangoes", "description": "Ripe mangoes from Kinama"]))
+        precondition(
+            uncounted.contains {
+                $0["kind"] as? String == "error" && $0["title"] as? String == "How many are in stock?"
+            })
+        // A typed price is the seller's own and survives the next dictation.
+        let corrected = blocks(try step("dictated", 0, ["result": "40 in stock", "price": "450"]))
+        precondition(field(corrected, "price") == "450" && field(corrected, "stock") == "40")
+        precondition(field(corrected, "listingOffer") == "Mangoes, 500 each 40 in stock")
+        let confirmation = try step("saveListing")
+        let reviewBlocks = blocks(confirmation)
+        precondition(confirmation["route"] as? String == "editor" && !titled(reviewBlocks, "Save listing"))
+        precondition(titled(reviewBlocks, "Check before saving · Mangoes · 450 BIF per piece · 40 in stock"))
+        precondition(
+            reviewBlocks.contains {
+                $0["title"] as? String == "Confirm and save" && $0["action"] as? String == "saveListing"
+            })
+        let unconfirmed = try market(confirmation)
+        precondition(unconfirmed.shop.listings == shopBefore)
+        let editing = blocks(try step("keepEditing"))
+        precondition(titled(editing, "Save listing") && !titled(editing, "Confirm and save"))
+        try step("saveListing")
+        let published = try step("saveListing")
+        precondition(published["route"] as? String == "shop")
+        let mango = try market(published).shop.listings.first { $0.name == "Mangoes" }!
+        precondition(mango.price == 450 && mango.unit == "piece" && mango.stock == 40 && !mango.service)
+        precondition(mango.itemKey == "mango" && mango.category == "Groceries" && mango.summary == "Fresh mangoes")
+        // Back discards the draft.
+        state = askStart
+        try step("shop")
+        try step("add")
+        try step("dictated", 0, ["result": "Rice 2,000 per kg, 10 kg available"])
+        let discarded = try step("back")
+        let afterBack = try market(discarded)
+        precondition(discarded["route"] as? String == "shop" && afterBack.shop.listings == shopBefore)
+        // A photo alone names the item. A spoken item replaces that suggestion and raises a check.
+        try step("add")
+        let pictured = blocks(try step("attached", 0, ["result": "p.jpg", "nameHint": "rice.jpg"]))
+        precondition(field(pictured, "name") == "Rice" && titled(pictured, "What is the price?"))
+        let spoken = blocks(try step("dictated", 0, ["result": "Mangoes, 500 each"]))
+        precondition(field(spoken, "name") == "Mangoes" && titled(spoken, "The photo looks like rice. Check the name."))
+        print(
+            "Android listing creation passed dictation, corrections, missing stock, review, confirmation, cancel and photos."
+        )
         state = askStart
         let unclear = try desk(step("attached", 0, ["result": "test.jpg"]))
         precondition(!unclear.draft.question.isEmpty)

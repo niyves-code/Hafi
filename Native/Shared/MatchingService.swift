@@ -133,12 +133,12 @@ enum MatchingService {
     private static func relevant(_ item: Listing, shop: ShopDetails, draft: AskDraft, browsing: Bool) -> Bool {
         let query = AIService.clean(draft.productQuery)
         if query.isEmpty { return browsing }
-        let name = AIService.clean(item.name)
+        let name = AIService.clean(item.name + " " + (item.itemKey ?? ""))
         if browsing {
             let title = AIService.clean([item.name, item.summary, shop["name"], shop["short"]].joined(separator: " "))
             if title.contains(query) { return true }
         }
-        guard AIService.category(name) == draft.category else { return false }
+        guard item.category ?? AIService.category(item.name) == draft.category else { return false }
         if draft.category == "Other" {
             let key = AIService.clean(draft.itemKey ?? query)
             return !key.isEmpty && name.contains(key)

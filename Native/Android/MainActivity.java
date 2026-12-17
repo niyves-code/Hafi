@@ -250,6 +250,8 @@ public final class MainActivity extends Activity {
     int language;
     void notice(String text){Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
     private android.speech.SpeechRecognizer dictation;
+    // Sellers dictate a listing offer in the editor. Buyers dictate an Ask.
+    private String typed(){return view!=null && "editor".equals(view.optString("route"))?"the listing":"your Ask";}
     private void stopDictation(){
         if(dictation==null)return;
         android.speech.SpeechRecognizer current=dictation;
@@ -261,7 +263,7 @@ public final class MainActivity extends Activity {
     private void dictate(Intent request){
         if(android.os.Build.VERSION.SDK_INT<31 ||
                 !android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)){
-            notice("Offline speech is unavailable. Type your Ask instead.");
+            notice("Offline speech is unavailable. Type "+typed()+" instead.");
             return;
         }
         stopDictation();
@@ -278,7 +280,7 @@ public final class MainActivity extends Activity {
             public void onError(int error){
                 if(dictation!=engine)return;
                 stopDictation();
-                notice("Offline speech unavailable or unclear. Try another language or type your Ask.");
+                notice("Offline speech unavailable or unclear. Try another language or type "+typed()+".");
             }
             public void onResults(Bundle results){
                 if(dictation!=engine)return;
@@ -309,7 +311,7 @@ public final class MainActivity extends Activity {
             } else if(code==CAMERA) intent=new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
             else intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,view.optString("route").equals("core"));
             startActivityForResult(intent,code);
-        } catch(Exception e){notice(code==VOICE?"Speech unavailable. Type your Ask instead.":code==LOCATION?"Location unavailable. Enter an address.":"Camera or photo picker unavailable. Choose another source.");}
+        } catch(Exception e){notice(code==VOICE?"Speech unavailable. Type "+typed()+" instead.":code==LOCATION?"Location unavailable. Enter an address.":"Camera or photo picker unavailable. Choose another source.");}
     }
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
         super.onRequestPermissionsResult(code,permissions,results);
@@ -320,7 +322,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if(results.length>0 && results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED){capture(code);return;}
-        notice(code==VOICE?"Microphone denied. Enable it in Settings or type your Ask.":code==CAMERA?"Camera denied. Choose a photo or enable Camera in Settings.":"Location denied. Type an address or enable Location in Settings.");
+        notice(code==VOICE?"Microphone denied. Enable it in Settings or type "+typed()+".":code==CAMERA?"Camera denied. Choose a photo or enable Camera in Settings.":"Location denied. Type an address or enable Location in Settings.");
     }
     void stopLocation(){
         if(fix!=null){
@@ -388,7 +390,7 @@ public final class MainActivity extends Activity {
             r+=Color.red(pixel);g+=Color.green(pixel);b+=Color.blue(pixel);
         }
         extra.put("red",""+r/144);extra.put("green",""+g/144);extra.put("blue",""+b/144);
-        if(uri!=null && fields.containsKey("askText")){
+        if(uri!=null && (fields.containsKey("askText")||fields.containsKey("listingOffer"))){
             String column=android.provider.OpenableColumns.DISPLAY_NAME;
             try(android.database.Cursor cursor=getContentResolver().query(uri,new String[]{column},null,null,null)){
                 if(cursor!=null && cursor.moveToFirst())extra.put("nameHint",cursor.getString(0));
@@ -862,7 +864,7 @@ public final class MainActivity extends Activity {
                     lang.setOnClickListener(v->new android.app.AlertDialog.Builder(this).setTitle("Voice language").setSingleChoiceItems(languages,index,(d,n)->{d.dismiss();act("voiceLanguage",n);}).show());
                     weight(line,lang,4);
                 }
-                if(pictureCount()<5){
+                if(!a.equals("offer") && pictureCount()<5){
                     TextView photos=pill(a.equals("listing")?"Photo":"Photos "+pictureCount()+"/5",GREEN,MINT,0,44,13);
                     bind(photos,"image",0);weight(line,photos,4);
                     TextView camera=pill("Camera",GREEN,MINT,0,44,13);bind(camera,"camera",0);weight(line,camera,4);
@@ -887,7 +889,7 @@ public final class MainActivity extends Activity {
             case "field":{
                 add(body,txt(title,14,INK,true),13);
                 EditText box=new EditText(this);box.setTextSize(16);box.setTextColor(INK);box.setBackground(bg(WHITE,14,BORDER));
-                pad(box,14,12);boolean multiline=java.util.Arrays.asList("description","askText","review","message","destination","reason","address","addressLine","terms","summary","rateNote").contains(a)||a.startsWith("reply")||a.startsWith("s.")||a.equals("support");
+                pad(box,14,12);boolean multiline=java.util.Arrays.asList("description","askText","listingOffer","review","message","destination","reason","address","addressLine","terms","summary","rateNote").contains(a)||a.startsWith("reply")||a.startsWith("s.")||a.equals("support");
                 box.setSingleLine(!multiline);box.setText(detail);
                 if(a.equals("askText")){box.setHint("A ride, rice, an electrician…");box.setMinLines(2);}
                 if(a.equals("address"))box.setHint("Address or "+opts.optString(0));

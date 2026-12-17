@@ -12,6 +12,31 @@ struct AskInput {
 
 protocol AIProvider {
     func understand(_ input: AskInput) -> AskInterpretation
+    func listing(_ input: ListingInput) -> ListingInterpretation
+}
+
+extension AIProvider {
+    func listing(_ input: ListingInput) -> ListingInterpretation { LocalAIProvider().listing(input) }
+}
+
+// A seller's spoken or typed offer and an optional photo clue. No account data crosses this boundary.
+struct ListingInput {
+    let text: String
+    let photo: AskInput.PhotoClue?
+}
+
+struct ListingInterpretation {
+    enum Missing: String, Codable { case name, price, stock }
+    var name = ""
+    var itemKey = ""
+    var category = "Other"
+    var price: Int?
+    var unit: String?
+    var stock: Int?
+    var service: Bool?
+    // A photo item that differs from the spoken one. The spoken item wins.
+    var conflict: String?
+    var missing: [Missing] = []
 }
 
 struct AskInterpretation {
@@ -203,6 +228,136 @@ struct LocalAIProvider: AIProvider {
         if result.itemKey.isEmpty { result.missing.append(.item) }
         if result.category == "Mobile & data" && !network { result.missing.append(.network) }
         if result.location == nil { result.missing.append(.neighbourhood) }
+        return result
+    }
+
+    private static let services: Set = ["electrician", "mechanic", "plumber", "taxi", "motorbike", "cleaner"]
+    private static let goods: Set = [
+        "rice", "beans", "milk", "flour", "eggs", "mango", "cement", "bricks", "sand", "pvc", "socket",
+    ]
+    private static let money = #"\s*(?:bif|fbu|francs?)?\s*"#
+    private static let each = try! NSRegularExpression(
+        pattern: amount + money
+            + #"(?:each|apiece|a piece|per piece|la piece|par piece|chacun|chacune|kila moja|kimoja)\b"#)
+    private static let per = try! NSRegularExpression(
+        pattern: amount + money + #"(?:(?:per|par|kwa|an?|le|la)\b|/)\s*([a-z]+)"#)
+    private static let charged = try! NSRegularExpression(pattern: amount + #"\s*(?:bif|fbu|francs?)\b"#)
+    private static let prefixed = try! NSRegularExpression(
+        pattern: #"\b(?:at|for|price|prix|bei|bif|fbu)\s*[:=]?\s*(?:bif\s*|fbu\s*)?"# + amount)
+    private static let soldOut = try! NSRegularExpression(
+        pattern: #"\b(?:sold out|out of stock|epuises?|rupture de stock)\b"#)
+    private static let left = try! NSRegularExpression(
+        pattern: #"(?:\b(none|no|zero|aucune?)|"# + amount
+            + #")\s+(?:([a-z]+)\s+)?(?:in stock|en stock|available|disponibles?|left|remaining|zipo|bisigaye)\b"#)
+    private static let held = try! NSRegularExpression(
+        pattern: #"\b(?:stock|have|got|nina|ndafise|j ai|tuna)\s*(?:of\s*)?[:=]?\s*"# + amount + #"\b"#)
+    private static let counted = try! NSRegularExpression(pattern: amount + #"\s+([a-z]+)"#)
+    private static let filler: Set = [
+        "i", "have", "got", "sell", "selling", "we", "je", "vends", "vend", "j", "ai", "nina", "nauza",
+        "ndagurisha", "ndafise", "each", "apiece", "per", "par", "kwa", "a", "an", "at", "for", "price", "prix",
+        "bei", "bif", "fbu", "franc", "francs", "la", "le", "piece", "chacun", "chacune", "kila", "moja",
+        "kimoja", "in", "stock", "en", "available", "disponible", "disponibles", "left", "remaining", "none",
+        "no", "zero", "sold", "out", "only",
+    ]
+
+    // The first phrase that still has words after numbers, prices and stock words are removed.
+    private static func title(_ text: String) -> String {
+        let phrases = text.replacingOccurrences(of: #"[,;.](?=\s|$)"#, with: "\n", options: .regularExpression)
+        let sizes: Set = ["mm", "cm", "m", "inch", "inches", "l", "ml", "g", "kg", "gb", "v", "w"]
+        for phrase in phrases.split(separator: "\n") {
+            let tokens = phrase.split(separator: " ").map {
+                $0.trimmingCharacters(in: .punctuationCharacters.union(.symbols))
+            }
+            let folded = tokens.map { AIService.clean($0) }
+            var kept = [String]()
+            for (i, word) in folded.enumerated() where !word.isEmpty {
+                let next = i + 1 < folded.count ? folded[i + 1] : ""
+                let previous = i > 0 ? folded[i - 1] : ""
+                if word.allSatisfy({ $0.isNumber || $0 == " " }) && !sizes.contains(next) { continue }
+                if filler.contains(word) { continue }
+                if ["per", "par", "kwa", "a", "an"].contains(previous) && unit(word) != nil { continue }
+                kept.append(tokens[i])
+            }
+            let name = kept.joined(separator: " ")
+            if let first = name.first { return first.uppercased() + name.dropFirst() }
+        }
+        return ""
+    }
+
+    func listing(_ input: ListingInput) -> ListingInterpretation {
+        var text = input.text.lowercased().folding(
+            options: .diacriticInsensitive, locale: Locale(identifier: "en_US_POSIX")
+        )
+        .replacingOccurrences(of: "['’]", with: " ", options: .regularExpression)
+        var result = ListingInterpretation()
+        func first(_ regex: NSRegularExpression, where accept: (NSTextCheckingResult) -> Bool = { _ in true })
+            -> NSTextCheckingResult?
+        {
+            let source = text as NSString
+            return regex.matches(in: text, range: NSRange(location: 0, length: source.length)).first(where: accept)
+        }
+        func part(_ m: NSTextCheckingResult, _ i: Int) -> String? {
+            m.range(at: i).location == NSNotFound ? nil : (text as NSString).substring(with: m.range(at: i))
+        }
+        func number(_ m: NSTextCheckingResult, _ i: Int) -> Int? { part(m, i).flatMap { Int($0.filter(\.isNumber)) } }
+        func remove(_ m: NSTextCheckingResult) { text = (text as NSString).replacingCharacters(in: m.range, with: " ") }
+        // Price: "500 each", "2,000 per kg", "500 BIF", "at 500".
+        if let m = first(Self.each) {
+            result.price = number(m, 1)
+            result.unit = "piece"
+            remove(m)
+        } else if let m = first(
+            Self.per,
+            where: { m in
+                part(m, 2).map { Self.unit($0) != nil || Self.item(in: $0) != nil } ?? false
+            })
+        {
+            result.price = number(m, 1)
+            result.unit = part(m, 2).flatMap { Self.unit($0) } ?? "piece"
+            remove(m)
+        } else if let m = first(Self.charged) ?? first(Self.prefixed) {
+            result.price = number(m, 1)
+            remove(m)
+        }
+        // Stock: "40 in stock", "none left", "I have 40", "40 mangoes". A naked number is not a count.
+        if let m = first(Self.soldOut) {
+            result.stock = 0
+            remove(m)
+        } else if let m = first(Self.left) {
+            result.stock = part(m, 1) != nil ? 0 : number(m, 2)
+            if result.unit == nil { result.unit = part(m, 3).flatMap { Self.unit($0) } }
+            remove(m)
+        } else if let m = first(Self.held) {
+            result.stock = number(m, 1)
+            remove(m)
+        } else if let m = first(
+            Self.counted,
+            where: { m in
+                part(m, 2).map { Self.item(in: $0) != nil || ["bag", "piece", "box"].contains(Self.unit($0)) } ?? false
+            })
+        {
+            result.stock = number(m, 1)
+            remove(m)
+        }
+        let spoken = Self.item(in: input.text)
+        let photo = input.photo?.item
+        result.name = Self.title(input.text)
+        if result.name.isEmpty, let photo { result.name = photo.prefix(1).uppercased() + photo.dropFirst() }
+        result.itemKey = spoken ?? photo ?? MatchingService.itemKey(result.name) ?? ""
+        if let spoken, let photo, spoken != photo { result.conflict = photo }
+        result.category = AIService.category(input.text)
+        if result.category == "Other", let clue = input.photo?.category { result.category = clue }
+        if result.category == "Other", !result.itemKey.isEmpty { result.category = AIService.category(result.itemKey) }
+        if Self.services.contains(result.itemKey) {
+            result.service = true
+        } else if Self.goods.contains(result.itemKey) || ["Groceries", "Building materials"].contains(result.category) {
+            result.service = false
+        } else if !["Other", "Mobile & data", "Equipment"].contains(result.category) {
+            result.service = true
+        }
+        if result.name.isEmpty { result.missing.append(.name) }
+        if result.price == nil { result.missing.append(.price) }
+        if result.service != true && result.stock == nil { result.missing.append(.stock) }
         return result
     }
 }

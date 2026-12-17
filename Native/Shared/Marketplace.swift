@@ -56,6 +56,10 @@ struct Listing: Codable, Equatable, Identifiable {
     var service = true, available = true, enabled = true
     var photo:Attachment?
     var generated:Bool?
+    // Set from the seller's offer or photo when the name alone doesn't identify the item.
+    var category: String?, itemKey: String?
+    // A new listing asks for its count. The legacy default appears only for older listings.
+    var stockField: String { stock.map(String.init) ?? (name.isEmpty ? "" : String(remaining)) }
     var kind: String {service ? "Service" : "Goods"}
     var status:String { !enabled ? "Disabled" : bookable ? "Available" : "Unavailable" }
     var percent:String {rate%100 == 0 ? String(rate/100) : String(Double(rate)/100)}
@@ -207,6 +211,11 @@ struct Market: Codable, Equatable {
     mutating func save(_ listing:Listing) {
         guard canSave(listing) else{return}
         var saved = listing
+        // A name that identifies a known item outranks an earlier photo or dictation clue.
+        if let named = LocalAIProvider.item(in: saved.name) {
+            saved.itemKey = named
+            saved.category = AIService.category(saved.name)
+        }
         // Saving goods from the editor confirms the stock count shown there.
         if !saved.service {
             saved.stockChecked = OrderService.now
