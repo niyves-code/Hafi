@@ -1,4 +1,5 @@
 import Foundation
+import HafiKernel
 
 struct ChatMessage:Codable,Equatable,Identifiable {
     var id=UUID().uuidString

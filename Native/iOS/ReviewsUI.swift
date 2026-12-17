@@ -1,4 +1,5 @@
 import SwiftUI
+@testable import HafiLegacy
 
 struct SaveShop:View {
     @Binding var market:Market

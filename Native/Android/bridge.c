@@ -1,3 +1,5 @@
+// JNI entry point; jni.h exists only in the Android NDK, so host builds compile this file empty.
+#ifdef __ANDROID__
 #include <jni.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,3 +22,4 @@ JNIEXPORT jbyteArray JNICALL Java_bi_hafi_nativepreview_MainActivity_update(
     free(out);
     return bytes;
 }
+#endif

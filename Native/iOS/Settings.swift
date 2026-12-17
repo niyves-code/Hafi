@@ -4,6 +4,7 @@ import AVFoundation
 import Photos
 import CoreLocation
 import UserNotifications
+@testable import HafiLegacy
 
 extension AccountService {
     static func derive(_ password:String,_ identity:String)->String {

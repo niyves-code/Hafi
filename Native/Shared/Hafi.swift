@@ -1,4 +1,5 @@
 import Foundation
+import HafiKernel
 
 struct Quote: Codable, Equatable {
     var shop: String
@@ -71,10 +72,7 @@ struct Desk: Codable, Equatable {
     }
     var tab:Int { Self.tabRoutes.firstIndex(of:page) ?? (page=="quote" ? 2:1) }
     func t(_ fr: String, _ en: String) -> String { english ? en : fr }
-    func money(_ total: Int) -> String {
-        let digits = String(total)
-        return digits.enumerated().map { i,c in (i > 0 && (digits.count-i)%3 == 0 ? " " : "") + String(c) }.joined() + " BIF"
-    }
+    func money(_ total: Int) -> String { BIF.format(total) }
     var selected: Request? { orders.indices.contains(current) ? orders[current] : nil }
     var message: String {
         guard let r = selected else { return "" }

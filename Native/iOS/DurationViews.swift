@@ -1,4 +1,5 @@
 import SwiftUI
+@testable import HafiLegacy
 
 struct DurationEditor:View {
     @Binding var item:Listing

@@ -3,6 +3,7 @@ import Speech
 import AVFoundation
 import CoreLocation
 import PhotosUI
+@testable import HafiLegacy
 
 final class AskCapture:NSObject,ObservableObject,CLLocationManagerDelegate {
     @Published var message=""

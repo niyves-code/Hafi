@@ -1,4 +1,5 @@
 import Foundation
+import HafiKernel
 
 // No session, profile, coordinates or photo paths cross this boundary.
 struct AskInput {

@@ -1,45 +1,6 @@
 import Foundation
-
-// Store civil days as integer day numbers on the Bujumbura calendar (UTC+2).
-enum Days {
-    static let names = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]
-    static let months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
-    static let filters = ["Weekly","Monthly","3 Months","6 Months","Yearly"]
-    static var today: Int { Int((Date().timeIntervalSince1970 + 7200) / 86400) }
-    static var calendar: Calendar {
-        var c = Calendar(identifier:.gregorian)
-        c.timeZone = TimeZone(secondsFromGMT:0)!
-        return c
-    }
-    static func date(_ d:Int) -> Date { Date(timeIntervalSince1970:Double(d)*86400) }
-    static func day(_ y:Int,_ m:Int,_ d:Int) -> Int {
-        Int(calendar.date(from:DateComponents(year:y,month:m,day:d))!.timeIntervalSince1970/86400)
-    }
-    static func parts(_ d:Int) -> (year:Int,month:Int,day:Int) {
-        let c = calendar.dateComponents([.year,.month,.day],from:date(d))
-        return (c.year!,c.month!,c.day!)
-    }
-    static func start(_ d:Int,_ offset:Int=0) -> Int {
-        let c = parts(d)
-        return day(c.year,c.month+offset,1)
-    }
-    static func weekday(_ d:Int) -> Int { ((d+3)%7+7)%7 }
-    static func text(_ d:Int,monthOnly:Bool=false) -> String {
-        let c = parts(d)
-        return (monthOnly ? "" : "\(c.day) ") + months[c.month-1] + " \(c.year)"
-    }
-    static func period(_ index:Int,until d:Int) -> ClosedRange<Int> {
-        let first:Int
-        switch index {
-        case 0: first = d-weekday(d)
-        case 1: first = start(d)
-        case 2: first = start(d,-2)
-        case 3: first = start(d,-5)
-        default: first = day(parts(d).year,1,1)
-        }
-        return first...d
-    }
-}
+// Clients of this temporary target also see the kernel types (phase 1 only).
+@_exported import HafiKernel
 
 struct Listing: Codable, Equatable, Identifiable {
     var id = UUID().uuidString

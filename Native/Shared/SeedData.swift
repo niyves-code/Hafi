@@ -1,4 +1,5 @@
 import Foundation
+import HafiKernel
 
 // The only fixture source. Replace this bootstrap when accounts come from the server.
 extension Market {

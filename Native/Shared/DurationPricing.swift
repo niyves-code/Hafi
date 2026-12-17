@@ -1,4 +1,5 @@
 import Foundation
+import HafiKernel
 
 enum RateUnit:String,CaseIterable,Codable {
     case hour,day,week,month,year

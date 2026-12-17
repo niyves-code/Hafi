@@ -1,4 +1,5 @@
 import Foundation
+@testable import HafiLegacy
 
 // Only presentation state goes on the Back stack. Restoring a screen must
 // never roll back a payment, read flag or other change to the marketplace.

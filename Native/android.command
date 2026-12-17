@@ -9,7 +9,7 @@ if ! adb -s "$serial" get-state >/dev/null 2>&1; then
     nohup "$sdk/emulator/emulator" -avd Pixel_3a_API_34_extension_level_7_arm64-v8a -no-snapshot-save -no-audio >.build/pixel.log 2>&1 &
 fi
 apk=.build/android/Hafi.apk
-sources=(Shared/*.swift Android/*.swift Android/*.java Android/bridge.c Android/AndroidManifest.xml Android/*.zsh)
+sources=(Package.swift Sources/*/*.swift Shared/*.swift Android/*.swift Android/*.java Android/bridge.c Android/AndroidManifest.xml Android/*.zsh)
 rebuild=0
 for file in $sources; do
     if [[ ! -f $apk || $file -nt $apk ]]; then rebuild=1; fi

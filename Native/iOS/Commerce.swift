@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
+@testable import HafiLegacy
 
 private func bif(_ amount:Int)->String {Desk().money(amount)}
 

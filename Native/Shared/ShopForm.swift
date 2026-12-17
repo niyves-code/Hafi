@@ -1,4 +1,5 @@
 import Foundation
+import HafiKernel
 
 // Shared field catalogue. Payment details never enter the general-purpose form.
 extension ShopDetails {

@@ -1,4 +1,5 @@
 import Foundation
+import HafiKernel
 
 // QR Model 2, version 3-L, byte mode. The payload is always the fixed-length
 // private document link. No identity, phone or amount is encoded in the QR.

@@ -1,4 +1,5 @@
 import Foundation
+import HafiKernel
 
 // Both native renderers use this navigation state and the same allowed actions.
 struct OrderFlow:Codable {

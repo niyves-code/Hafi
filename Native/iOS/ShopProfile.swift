@@ -1,4 +1,5 @@
 import SwiftUI
+@testable import HafiLegacy
 
 struct WeeklySchedule:View {
     @Binding var days:[Int]

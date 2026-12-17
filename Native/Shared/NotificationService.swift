@@ -1,4 +1,5 @@
 import Foundation
+import HafiKernel
 
 enum NoticeKind: String, Codable { case restock, stockCheck }
 struct OrderNotice:Codable,Equatable,Identifiable {

@@ -1,3 +1,5 @@
+import HafiKernel
+
 enum OrderConfig {
     static let releaseHours=48, acceptanceHours=2, returnDays=3
     // Preview values only. Monetary values are whole BIF. Rates are basis points.

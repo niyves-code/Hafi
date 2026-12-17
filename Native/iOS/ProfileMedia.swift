@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import AVFoundation
+@testable import HafiLegacy
 
 extension MediaService {
     static func remove(_ files:[String]){

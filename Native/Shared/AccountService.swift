@@ -1,4 +1,5 @@
 import Foundation
+import HafiKernel
 
 struct AccountInfo:Codable,Equatable {
     var phone="",email="",area="",joined=Days.today

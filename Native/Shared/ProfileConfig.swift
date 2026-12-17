@@ -1,3 +1,5 @@
+import HafiKernel
+
 enum ProfileConfig {
     static let graceDays=30
     static let minimumPassword=8,minimumLetters=1,minimumNumbers=1

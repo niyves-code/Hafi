@@ -1,4 +1,5 @@
 import Foundation
+import HafiKernel
 
 enum Delivery:String,Codable,CaseIterable {
     case seller="Seller delivers",pickup="Buyer picks up",rider="Hafi rider",visit="Service visit"
@@ -70,7 +71,7 @@ struct Trade:Codable,Equatable,Identifiable {
 }
 
 enum OrderService {
-    static var now:Double {Date().timeIntervalSince1970}
+    static var now: Double { Clock.now }
     static func day(_ t:Double)->Int {Int(t+7200)/86400}
     static func stamp(_ t:Double)->String {
         let minute=Int(t+7200)/60%1440

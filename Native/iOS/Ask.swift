@@ -1,4 +1,5 @@
 import SwiftUI
+@testable import HafiLegacy
 
 struct AskComposer:View {
     @Binding var market:Market

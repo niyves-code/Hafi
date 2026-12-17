@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+@testable import HafiLegacy
 
 @main struct HafiApp: App {
     init(){ DeviceAlerts.install() }

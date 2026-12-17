@@ -1,4 +1,5 @@
 import Foundation
+import HafiKernel
 
 // Shared presentation state. Amounts are rechecked by WalletService on confirmation.
 struct WalletFlow:Codable {

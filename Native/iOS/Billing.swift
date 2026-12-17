@@ -1,6 +1,7 @@
 import SwiftUI
 import PDFKit
 import UniformTypeIdentifiers
+@testable import HafiLegacy
 
 struct InvoiceFile:FileDocument {
     static var readableContentTypes:[UTType]{[.pdf]}

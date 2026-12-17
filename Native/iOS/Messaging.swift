@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+@testable import HafiLegacy
 
 private final class VoiceNote:ObservableObject {
     @Published var recording=false

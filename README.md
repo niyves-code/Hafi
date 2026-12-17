@@ -68,7 +68,7 @@ Go to **Shop → Shop owner → Seller Wallet**. Choose All shops or an individu
 4. Record partial payments or settle the remaining balance. Issued content is locked. Issue a full credit note to cancel the original. The original and its payments remain available for reconciliation. A refund is separate.
 5. In Shop → Buyer → Invoices, filter by seller, status or date. Open a document, switch between English and French, follow its reference, preview, download or share the PDF, or open the seller chat. User-entered item names and terms keep their original language.
 
-Shared/InvoiceService.swift controls document access and transitions. Shared/TaxConfig.swift holds the Burundi preview VAT default and country settings. Other markets have no configured default rate yet. Shared/DocumentPDF.swift generates the PDF and QR code. Shared/SeedData.swift provides local fixtures. iOS/Billing.swift and Android/Bridge.swift provide the two native flows.
+Shared/InvoiceService.swift controls document access and transitions. Sources/HafiKernel/TaxConfig.swift holds the Burundi preview VAT default and country settings. Other markets have no configured default rate yet. Shared/DocumentPDF.swift generates the PDF and QR code. Shared/SeedData.swift provides local fixtures. iOS/Billing.swift and Android/Bridge.swift provide the two native flows.
 
 The QR opens a Hafi link and checks the signed-in participant’s local record. It cannot certify a printed amount or verify a different device’s data. Tax authority validation is a placeholder. Before production, move issuance, seller identity, sequence allocation, audit history, payment updates and verification to an authenticated backend with atomic transactions and idempotent retries. Add the applicable tax authority integration there. Clearing application data resets the local ledger.
 
@@ -76,15 +76,16 @@ The QR opens a Hafi link and checks the signed-in participant’s local record. 
 
 - Native/Shared/Hafi.swift defines requests, quotes, state, validation, language and the Android screen descriptions. The iOS views use SwiftUI directly with native tab, form, toolbar and navigation components. iOS 26 and later use Liquid Glass with a standard button fallback on older systems.
 - Native/iOS/Hafi.xcodeproj opens in Xcode. The SwiftUI interface runs on iOS 17 and later. Native/iphone.command builds and launches the simulator target. Override IPHONE_ID for another iPhone.
-- Native/Android uses a Swift shared library and JNI with Java Android Views. Native/android.command builds when sources change, installs and launches on the ARM64 emulator. Default target emulator-5554. Override HAFI_DEVICE to use an existing device serial. Minimum API 28. The script uses Android SDK 34, Android Studio’s Java 17 runtime and the existing Android debug keystore. The signed debug APK is in Native/.build/android/Hafi.apk.
+- Native/Package.swift is one Swift package for both apps. Sources/HafiKernel holds shared basics such as days, the clock, BIF formatting, tax math and member IDs. Shared/ is the temporary HafiLegacy target with the rest of the shared code. The iOS app links the package, and Android builds libhafi.so from it (docs/modular-monolith-plan.md).
+- Native/Android uses a Swift shared library and JNI with Java Android Views. Native/android.command builds when sources change, installs and launches on the ARM64 emulator. Default target emulator-5554. Override HAFI_DEVICE to use an existing device serial. Minimum API 28. The script uses Android SDK 34, Java 17 (Homebrew Temurin, or set HAFI_JAVA_HOME) and the existing Android debug keystore. The signed debug APK is in Native/.build/android/Hafi.apk.
 - Android rebuilds use the Swift 6.4.3 release compiler, Swift Android SDK and Android NDK r30 extracted in Native/.tools. Those SDKs are local build dependencies and are excluded from source control. Keep the project in place to preserve SDK links. No global toolchain selection changed.
-- Run the Swift checks from Native with swiftc Shared/*.swift Tests/main.swift -o .build/flow-tests && .build/flow-tests.
+- Run the Swift checks from Native with swift build --product FlowTests && .build/debug/FlowTests. Tests/snapshot.zsh runs the stored-data fixtures and the behaviour snapshot.
 
 These are local demo builds for the simulators. Prices are illustrative. No remote accounts, server, SMS, push, payment processing or production signing is included.
 
 Run Native/test-ios.zsh to exercise the five iOS tabs and the buyer and shop workflow in a temporary in-memory session.
 
-Shared/Marketplace.swift contains the shared marketplace, report intervals and order history. Account.swift and Commerce.swift present these in SwiftUI. Android/Bridge.swift provides the same operations for Android. For bridge tests, run swiftc Shared/*.swift Android/Bridge.swift Tests/AndroidFlow.swift -o .build/android-test && .build/android-test from Native.
+Shared/Marketplace.swift contains the shared marketplace, report intervals and order history. Account.swift and Commerce.swift present these in SwiftUI. Android/Bridge.swift provides the same operations for Android. For bridge tests, run swift build --product AndroidFlowTests && .build/debug/AndroidFlowTests from Native.
 
 ## Fresh checkout
 

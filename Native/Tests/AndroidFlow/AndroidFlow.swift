@@ -1,4 +1,6 @@
 import Foundation
+@testable import HafiAndroid
+@testable import HafiLegacy
 @main struct AndroidFlow {
     static func main() throws {
         var state=""

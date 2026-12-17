@@ -1,3 +1,5 @@
+import HafiKernel
+
 // Tuning only. Order eligibility, one review per order and self-review
 // prevention are invariants in Market, independent of this configuration.
 enum RankingConfig {

@@ -1,4 +1,5 @@
 import Foundation
+import HafiKernel
 
 struct Review:Codable,Equatable {
     var shop:Int, service:Int, written:Int

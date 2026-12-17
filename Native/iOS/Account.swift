@@ -1,5 +1,6 @@
 import SwiftUI
 import CommonCrypto
+@testable import HafiLegacy
 
 struct AccountRoot: View {
     static let testing = ProcessInfo.processInfo.arguments.contains("-HafiUITest")

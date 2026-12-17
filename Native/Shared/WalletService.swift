@@ -1,4 +1,5 @@
 import Foundation
+import HafiKernel
 
 // Local preview only. The backend must resolve the authenticated merchant, lock the
 // affected accounts and post entries + order transitions atomically at integration.

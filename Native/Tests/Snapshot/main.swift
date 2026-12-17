@@ -1,5 +1,7 @@
 import CryptoKit
 import Foundation
+@testable import HafiAndroid
+@testable import HafiLegacy
 
 // Phase 0 safety nets for docs/modular-monolith-plan.md.
 // Run through Tests/snapshot.zsh, which fixes the clock, the hash seed and the time zone.

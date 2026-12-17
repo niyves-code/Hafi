@@ -1,4 +1,5 @@
 import Foundation
+import HafiKernel
 
 struct ShopDetails:Codable,Equatable {
     var values=[String:String]()

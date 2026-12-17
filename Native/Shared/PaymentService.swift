@@ -1,4 +1,5 @@
 import Foundation
+import HafiKernel
 
 enum Tender:String,Codable,CaseIterable {
     case lumi="Lumicash",eco="EcoCash",card="Credit / debit card",cash="Cash"

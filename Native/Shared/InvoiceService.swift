@@ -1,4 +1,5 @@
 import Foundation
+import HafiKernel
 
 struct BillingProfile:Codable,Equatable {
     var phone="",address="",tin="",terms=""

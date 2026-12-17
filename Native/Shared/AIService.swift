@@ -1,9 +1,5 @@
 import Foundation
-
-struct Attachment:Codable,Equatable {
-    var file:String, hint:String
-    var itemKey: String?
-}
+import HafiKernel
 
 struct AskDraft:Codable,Equatable {
     var text="",category="Other",address="",quantity="",low="",high=""

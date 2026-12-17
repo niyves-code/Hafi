@@ -1,5 +1,6 @@
 import SwiftUI
 import UserNotifications
+@testable import HafiLegacy
 
 struct OrderRoute:Identifiable {
     let id=UUID()

@@ -1,4 +1,5 @@
 import Foundation
+@testable import HafiLegacy
 var desk=Desk()
 desk.orders=[Request(part:"Repair a window",amount:1,area:"Kinama",due:1)]
 desk.perform("reply")
@@ -1603,4 +1604,18 @@ do {
     print(
         "Ratings passed verified purchases, ranking changes, edits, the edit window, other accounts, incomplete orders, returns, disputes, refunds and legacy records."
     )
+}
+
+// Phase 1 kernel: MemberID encodes as a plain number, so stored JSON keeps its shape.
+do {
+    let ids: [MemberID] = [16, MemberID(3)]
+    let encoded = try JSONEncoder().encode(ids)
+    precondition(String(decoding: encoded, as: UTF8.self) == "[16,3]")
+    let decoded = try JSONDecoder().decode([MemberID].self, from: Data("[16,3]".utf8))
+    precondition(decoded == ids)
+    precondition(ids.sorted() == [3, 16] && MemberID(16).description == "16")
+    precondition(BIF.format(7000) == "7 000 BIF" && BIF.format(0) == "0 BIF")
+    precondition(BIF.format(1_234_567) == "1 234 567 BIF")
+    precondition(Desk().money(23600) == "23 600 BIF")
+    print("Kernel passed MemberID number encoding, ordering and BIF grouping.")
 }
