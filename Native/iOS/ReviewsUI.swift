@@ -123,7 +123,11 @@ struct ShopReviews:View {
                 DisclosureGroup("Working calendar"){WorkCalendar(provider:p,busy:market.blockedHours(seller))}
             }
             if stats.count==0 {Text("No ratings yet. Reviews appear after a completed purchase.")}
-            ForEach(market.records.filter{$0.seller==seller && $0.review != nil}){r in
+            // Only reviews that count toward the stars are listed as verified purchases.
+            let counted = market.records.filter {
+                $0.seller == seller && $0.review != nil && market.verifiedPurchase($0)
+            }
+            ForEach(counted) { r in
                 reviewSection(r)
             }
         }.marketList($market).navigationTitle("Shop reviews").navigationBarTitleDisplayMode(.inline)

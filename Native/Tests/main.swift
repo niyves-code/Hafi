@@ -1460,3 +1460,147 @@ do {
         "Listing creation passed the mango example, stock, price versus count, languages, photos, corrections, review and publication."
     )
 }
+// Feature 6: verified ratings feed the seller component of ranking.
+do {
+    let t0 = Double(end * 86400)
+    var m = Market(today: end)
+    m.installOrderSamples(now: t0)
+    // Seeded legacy reviews still count exactly as before.
+    for seller in m.members.indices {
+        var legacy = Stars()
+        if let buckets = m.members[seller].profile.sampleCounts { legacy.buckets = buckets }
+        for r in m.records where r.seller == seller && r.cancelled != true && r.buyer != seller {
+            if let value = r.review?.shop { legacy.buckets[value - 1] += 1 }
+        }
+        precondition(m.stars(seller) == legacy)
+    }
+    func fictional(_ name: String) -> Int {
+        m.members.indices.first { m.members[$0].identity.isEmpty && m.members[$0].profile.name == name }!
+    }
+    let first = fictional("Laiterie Amahoro")
+    let second = fictional("Ferme Ubuntu")
+    let members = m.members.count
+    m.installOrderSamples(now: t0 + 60)
+    precondition(m.members.count == members && m.seedVersion == 13)
+    var milk = AskDraft(text: "Fresh milk in Kinama")
+    AIService.suggest(&milk)
+    func ranked() -> [Match] { m.matches(milk, today: end) }
+    func order() -> [Int] { ranked().map(\.seller) }
+    func score(_ seller: Int) -> Double { ranked().first { $0.seller == seller }!.score }
+    // Two unrated sellers tie. The stable ID puts the first one ahead.
+    precondition(order() == [first, second] && score(first) == score(second))
+    precondition(m.stars(first).count == 0 && m.stars(second).count == 0)
+    let prior = MatchingService.reputation(m, seller: second)
+    precondition(prior == Stars().quality)
+    let seeded = m.purchases.first { $0.seller == second }!
+    precondition(m.eligible(seeded, today: end) && seeded.review == nil && m.ratingStatus(seeded) == nil)
+
+    // A completed purchase, a rating and the same search: the score and the order change.
+    let unrated = score(second)
+    precondition(m.rate(seeded.id, shop: 5, service: 5, today: end))
+    precondition(MatchingService.reputation(m, seller: second) > prior && score(second) > unrated)
+    precondition(order() == [second, first] && m.stars(second).count == 1)
+    let counted = "Your rating counts toward this shop’s ranking."
+    precondition(m.ratingStatus(m.purchases.first { $0.id == seeded.id }!) == counted)
+    // An edit replaces the stars. There is still one review and the seller falls behind.
+    precondition(m.rate(seeded.id, shop: 1, service: 2, today: end + 1))
+    precondition(m.stars(second).count == 1 && m.stars(second).buckets[0] == 1)
+    precondition(order() == [first, second] && score(second) < score(first))
+    // The edit window closes seven days after the first rating.
+    precondition(!m.rate(seeded.id, shop: 5, service: 5, today: end + 7))
+    precondition(m.rate(seeded.id, shop: 5, service: 5, today: end + 6) && order() == [second, first])
+    // Only the signed-in buyer of the order can rate it, never the seller or another account.
+    m.current = second
+    precondition(!m.eligible(seeded) && !m.rate(seeded.id, shop: 1, service: 1, today: end))
+    m.current = first
+    precondition(!m.rate(seeded.id, shop: 1, service: 1, today: end))
+    m.current = 0
+    precondition(m.stars(second).buckets[4] == 1)
+
+    // A real checkout from the first seller, used for incomplete orders and reversals.
+    func buy(_ seller: Int, at t: Double, confirm: Bool = true) -> String {
+        let id = m.members[seller].profile.listings[0].id
+        precondition(OrderService.change(&m, seller, id, 1))
+        let cart = OrderService.checkout(m, seller: seller)!
+        precondition(OrderService.submit(&m, cart, approved: true, now: t) == nil)
+        m.current = seller
+        precondition(OrderService.act(&m, cart.id, "accept", now: t + 10))
+        var step = 20.0
+        while m.trades.first(where: { $0.id == cart.id })!.stage != .delivered && step < 100 {
+            precondition(OrderService.act(&m, cart.id, "advance", now: t + step))
+            step += 10
+        }
+        m.current = 0
+        if confirm { precondition(OrderService.act(&m, cart.id, "confirm", now: t + 100)) }
+        return cart.id
+    }
+    // An order that is delivered but not confirmed cannot be rated, even through a mirrored record.
+    let open = buy(first, at: t0, confirm: false)
+    precondition(!m.purchases.contains { $0.id == open } && !m.rate(open, shop: 5, service: 5, today: end))
+    let owner = m.members[first].profile
+    let mirror = Record(
+        id: open, buyer: 0, seller: first, provider: owner.name, area: owner.area, item: "Fresh milk",
+        date: end, amount: 1500, tax: 0, issued: false)
+    m.records.insert(mirror, at: 0)
+    precondition(!m.verifiedPurchase(mirror) && !m.eligible(mirror, today: end))
+    precondition(!m.rate(open, shop: 5, service: 5, today: end))
+    m.records.removeAll { $0.id == open }
+    // A legacy pickup record for a placed trade's Ask is a duplicate of that order.
+    let i = m.trades.firstIndex { $0.id == open }!
+    m.trades[i].ask = "ask-milk"
+    var pickup = mirror
+    pickup.id = "pickup-milk"
+    pickup.askID = "ask-milk"
+    m.records.insert(pickup, at: 0)
+    precondition(!m.verifiedPurchase(pickup) && !m.rate(pickup.id, shop: 5, service: 5, today: end))
+    precondition(OrderService.act(&m, open, "confirm", now: t0 + 200))
+    let completed = m.purchases.first { $0.id == open }!
+    precondition(m.verifiedPurchase(completed) && !m.verifiedPurchase(pickup))
+    precondition(m.rate(open, shop: 4, service: 4, today: end) && m.stars(first).count == 1)
+
+    // An open return pauses the rating. A declined return and a dispute keep it paused.
+    precondition(OrderService.act(&m, seeded.id, "return", reason: "Sour", now: t0 + 300))
+    let returned = m.purchases.first { $0.id == seeded.id }!
+    precondition(!m.verifiedPurchase(returned) && !m.eligible(returned, today: end))
+    precondition(!m.rate(seeded.id, shop: 5, service: 5, today: end) && m.stars(second).count == 0)
+    let paused = "Rating paused while a return or dispute is open."
+    precondition(m.ratingStatus(returned) == paused && returned.review?.shop == 5)
+    precondition(order() == [first, second] && MatchingService.reputation(m, seller: second) == prior)
+    m.current = second
+    precondition(OrderService.act(&m, seeded.id, "refuse", reason: "It was fresh", now: t0 + 310))
+    m.current = 0
+    precondition(OrderService.act(&m, seeded.id, "dispute", reason: "Sour", now: t0 + 320))
+    precondition(m.stars(second).count == 0 && m.ratingStatus(returned) == paused)
+
+    // A refund removes a rating from ranking. The unrated seller stays in the results.
+    let refunded = buy(first, at: t0 + 400)
+    precondition(m.rate(refunded, shop: 5, service: 5, today: end) && m.stars(first).count == 2)
+    let rated = score(first)
+    precondition(OrderService.act(&m, refunded, "return", reason: "Spilled", now: t0 + 500))
+    m.current = first
+    precondition(OrderService.act(&m, refunded, "approve", now: t0 + 510))
+    m.current = 0
+    let reversal = m.purchases.first { $0.id == refunded }!
+    precondition(reversal.cancelled == true && !m.eligible(reversal, today: end))
+    precondition(!m.rate(refunded, shop: 5, service: 5, today: end))
+    precondition(m.ratingStatus(reversal) == "Rating not counted. This order was refunded or cancelled.")
+    precondition(m.stars(first).count == 1 && score(first) < rated)
+    precondition(Set(order()) == [first, second] && m.stars(second).count == 0)
+
+    // Verified legacy purchases keep working. A self-purchase never counts.
+    let milkListing = m.members[first].profile.listings[0]
+    m.log(seller: first, item: milkListing, date: end)
+    let legacy = m.purchases[0]
+    precondition(m.verifiedPurchase(legacy) && m.rate(legacy.id, shop: 3, service: 3, today: end))
+    precondition(m.stars(first).count == 2)
+    m.current = first
+    m.log(seller: first, item: milkListing, date: end)
+    let own = m.records[0]
+    precondition(!m.verifiedPurchase(own) && !m.eligible(own, today: end))
+    m.current = 0
+    let roundTrip = try JSONDecoder().decode(Market.self, from: JSONEncoder().encode(m))
+    precondition(roundTrip == m && roundTrip.stars(first) == m.stars(first))
+    print(
+        "Ratings passed verified purchases, ranking changes, edits, the edit window, other accounts, incomplete orders, returns, disputes, refunds and legacy records."
+    )
+}

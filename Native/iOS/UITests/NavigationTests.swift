@@ -198,6 +198,44 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(heading.waitForExistence(timeout: 5))
     }
 
+    // Rating a completed purchase moves that seller ahead of an unrated equal in the same Ask.
+    @MainActor func testRatingRanking() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-HafiUITest", "-HafiSeedTest"]
+        app.launch()
+        let input = app.descendants(matching: .any)["askText"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
+        input.typeText("Fresh milk in Kinama")
+        let top = app.buttons.matching(identifier: "matchChat").firstMatch
+        XCTAssertTrue(top.waitForExistence(timeout: 6))
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(top.label.contains("Laiterie Amahoro"), top.label)
+        let tabs = app.tabBars.firstMatch.buttons
+        tabs["Shop"].tap()
+        app.segmentedControls.buttons["Buyer"].tap()
+        app.buttons["My Orders"].firstMatch.tap()
+        XCTAssertTrue(app.segmentedControls.buttons["Completed"].waitForExistence(timeout: 4))
+        app.segmentedControls.buttons["Completed"].tap()
+        let order = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Fresh milk'")).firstMatch
+        XCTAssertTrue(order.waitForExistence(timeout: 4))
+        reach(order, in: app, sheet: true)
+        order.tap()
+        app.buttons["Rate"].tap()
+        app.buttons["Shop 5 stars"].tap()
+        app.buttons["Service or item 5 stars"].tap()
+        app.buttons["Save rating"].tap()
+        XCTAssertTrue(app.buttons["Edit rating"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["Your rating counts toward this shop’s ranking."].exists)
+        app.buttons["Done"].firstMatch.tap()
+        tabs["Ask"].tap()
+        let rated = NSPredicate(format: "label CONTAINS %@", "Ferme Ubuntu · 5.0 ★ · 1 ratings")
+        XCTAssertTrue(
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: rated, object: top)], timeout: 6) == .completed,
+            top.label)
+    }
+
     @MainActor func testListingFromOffer() {
         let app = XCUIApplication()
         app.launchArguments = ["-HafiUITest", "-HafiSeedTest"]

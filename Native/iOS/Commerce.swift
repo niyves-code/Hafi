@@ -617,6 +617,9 @@ struct ReceiptView:View {
             if market.eligible(record){
                 NavigationLink {RatingForm(market:$market,order:record)} label:{Label(record.review==nil ? "Rate purchase":"Edit rating",systemImage:"star")}
             }
+            if let status = market.ratingStatus(record) {
+                Text(status).font(.footnote).foregroundStyle(.secondary)
+            }
             if market.members.indices.contains(record.seller) {
                 NavigationLink("Shop reviews"){ShopReviews(market:$market,seller:record.seller)}
             }

@@ -302,6 +302,78 @@ import Foundation
         print(
             "Android listing creation passed dictation, corrections, missing stock, review, confirmation, cancel and photos."
         )
+        // Feature 6: rating a completed purchase changes the seller component and the order of the same Ask.
+        state = askStart
+        func shops(_ list: [[String: Any]]) -> [String] {
+            list.compactMap { block in
+                guard (block["action"] as? String)?.hasPrefix("matchChat.") == true,
+                    let detail = block["detail"] as? String
+                else { return nil }
+                return detail.components(separatedBy: " · ").first
+            }
+        }
+        func row(_ list: [[String: Any]], _ shop: String) -> String {
+            list.first {
+                ($0["action"] as? String)?.hasPrefix("matchChat.") == true
+                    && ($0["detail"] as? String)?.hasPrefix(shop + " · ") == true
+            }?["detail"] as? String ?? ""
+        }
+        // The seeded milk purchase belongs to the demo buyer. Use the same per-process demo identity as the store.
+        try step("logout")
+        let milkBuyer = try step("auth", 0, ["login": Market.email, "secret": Market().me.verifier])
+        precondition(milkBuyer["signed"] as! Bool)
+        try step("ask")
+        let unratedMilk = blocks(try step("interpret", 0, ["askText": "Fresh milk in Kinama"]))
+        precondition(shops(unratedMilk) == ["Laiterie Amahoro", "Ferme Ubuntu"])
+        precondition(row(unratedMilk, "Ferme Ubuntu").hasPrefix("Ferme Ubuntu · No ratings"))
+        try step("shop")
+        try step("role", 1)
+        try step("ordersBuyer")
+        let completedOrders = blocks(try step("o.tab", 1))
+        let milkOrder = completedOrders.first {
+            $0["action"] as? String == "o.open" && ($0["title"] as? String)?.contains("Fresh milk") == true
+        }!
+        let milkDetail = blocks(try step("o.open", milkOrder["index"] as! Int))
+        precondition(milkDetail.contains { $0["action"] as? String == "o.rate" && $0["title"] as? String == "Rate" })
+        try step("o.rate")
+        try step("stars", 4)
+        try step("serviceStars", 4)
+        let ratedOrder = try step("saveReview")
+        precondition(ratedOrder["route"] as? String == "orders" && ratedOrder["orderPage"] as? String == "detail")
+        let ratedBlocks = blocks(ratedOrder)
+        precondition(
+            ratedBlocks.contains { $0["action"] as? String == "o.rate" && $0["title"] as? String == "Edit rating" }
+                && titled(ratedBlocks, "Your rating counts toward this shop’s ranking."))
+        let milkStore = try market(ratedOrder)
+        let milkReviews = milkStore.purchases.filter { $0.provider == "Ferme Ubuntu" && $0.review?.shop == 5 }
+        precondition(milkReviews.count == 1)
+        try step("ask")
+        let ratedMilk = blocks(try step("interpret", 0, ["askText": "Fresh milk in Kinama"]))
+        precondition(shops(ratedMilk) == ["Ferme Ubuntu", "Laiterie Amahoro"])
+        precondition(row(ratedMilk, "Ferme Ubuntu").hasPrefix("Ferme Ubuntu · 5.0 ★ · 1 ratings"))
+        // The public list shows the counted review. An open return removes it from the list and the stars.
+        let ferme = milkStore.members.firstIndex { $0.profile.name == "Ferme Ubuntu" }!
+        func reviewCards(_ list: [[String: Any]]) -> Int {
+            list.filter { $0["kind"] as? String == "card" && ($0["title"] as? String)?.hasPrefix("Shop ") == true }
+                .count
+        }
+        let listedReviews = blocks(try step("reviews", ferme))
+        precondition(reviewCards(listedReviews) == 1 && titled(listedReviews, "5 ★   ·   1"))
+        try step("shop")
+        try step("role", 1)
+        try step("ordersBuyer")
+        let milkRow = blocks(try step("o.tab", 1)).first {
+            $0["action"] as? String == "o.open" && ($0["title"] as? String)?.contains("Fresh milk") == true
+        }!
+        try step("o.open", milkRow["index"] as! Int)
+        try step("o.return")
+        let returnedMilk = blocks(try step("o.send", 0, ["reason": "Sour"]))
+        precondition(titled(returnedMilk, "Rating paused while a return or dispute is open."))
+        let hiddenReviews = blocks(try step("reviews", ferme))
+        precondition(
+            reviewCards(hiddenReviews) == 0
+                && titled(hiddenReviews, "No ratings yet. Reviews appear after a completed purchase."))
+        print("Android ratings passed a verified rating that moves the rated seller ahead in the same Ask.")
         state = askStart
         let unclear = try desk(step("attached", 0, ["result": "test.jpg"]))
         precondition(!unclear.draft.question.isEmpty)

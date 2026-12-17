@@ -83,6 +83,11 @@ enum MatchingService {
         return completed.count
     }
 
+    // The seller component's input, recomputed from verified reviews on every search.
+    static func reputation(_ m: Market, seller: Int) -> Double {
+        m.stars(seller).quality
+    }
+
     static func budgetFit(_ total: Int, low: Int?, high: Int?) -> Double? {
         guard low != nil || high != nil else { return nil }
         if let low, total < low { return Double(total) / Double(low) }
@@ -199,7 +204,7 @@ enum MatchingService {
         var unbookable = false
         for seller in m.members.indices where seller != m.current && (draft.target == nil || draft.target == seller) {
             let profile = m.members[seller].profile
-            let reputation = m.stars(seller).quality
+            let quality = reputation(m, seller: seller)
             let sales = completedSales(m, seller: seller)
             for item in profile.listings {
                 let branch = item.walletShop ?? WalletService.primary
@@ -219,7 +224,7 @@ enum MatchingService {
                     continue
                 }
                 let fit = budgetFit(offer.total, low: Int(draft.low), high: Int(draft.high))
-                let value = score(km: km, reputation: reputation, budget: fit, sales: sales)
+                let value = score(km: km, reputation: quality, budget: fit, sales: sales)
                 results.append(Match(seller: seller, item: item, score: value, quote: offer))
             }
         }

@@ -153,6 +153,46 @@ public class AccessRunner extends Instrumentation {
         go("saveListing","shop");find("edit","Mangoes");
         report+=" listing/offer/review";
     }
+    String firstMatch() throws Exception {
+        JSONArray blocks=a.view.getJSONArray("blocks");
+        for(int i=0;i<blocks.length();i++){
+            JSONObject block=blocks.getJSONObject(i);
+            if(block.optString("action").startsWith("matchChat."))return block.optString("detail");
+        }
+        return "";
+    }
+    String awaitFirstMatch(String shop) throws Exception {
+        String top="";
+        for(int n=0;n<60 && !top.startsWith(shop);n++){
+            waitForIdleSync();
+            top=firstMatch();
+            if(!top.startsWith(shop))SystemClock.sleep(100);
+        }
+        if(!top.startsWith(shop))throw new AssertionError("Expected "+shop+" first, found "+top);
+        return top;
+    }
+    // Rating the seeded completed milk purchase moves that seller ahead of an unrated equal in the same Ask.
+    void ratingRanking() throws Exception {
+        go("ask","core");
+        EditText input=a.fields.get("askText");
+        runOnMainSync(()->{input.requestFocus();input.setText("Fresh milk in Kinama");});
+        awaitFirstMatch("Laiterie Amahoro · No ratings");
+        go("shop","shop");act("role",1);check("shop");
+        go("ordersBuyer","orders/queue");act("o.tab",1);check("orders/queue");
+        open("o.open","Fresh milk","orders/detail");
+        go("o.rate","rating");
+        act("stars",4);check("rating");act("serviceStars",4);check("rating");
+        go("saveReview","orders/detail");
+        find("o.rate","Edit rating");
+        find("","Your rating counts toward this shop’s ranking.");
+        back("orders/queue");back("shop");
+        go("ask","core");
+        EditText again=a.fields.get("askText");
+        if(!"Fresh milk in Kinama".equals(again.getText().toString()))
+            runOnMainSync(()->{again.requestFocus();again.setText("Fresh milk in Kinama");});
+        awaitFirstMatch("Ferme Ubuntu · 5.0 ★ · 1 ratings");
+        report+=" rating/ranking";
+    }
     void keyboard(){
         runOnMainSync(()->{
             EditText name=a.fields.get("description");
@@ -371,6 +411,7 @@ public class AccessRunner extends Instrumentation {
             askUnderstanding();
             pastSellers();
             listingOffer();
+            ratingRanking();
             result.putString("passed",report);finish(Activity.RESULT_OK,result);
         }catch(Throwable t){result.putString("failed",report+" "+t);finish(Activity.RESULT_CANCELED,result);}
     }

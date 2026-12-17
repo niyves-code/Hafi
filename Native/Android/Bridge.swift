@@ -877,6 +877,7 @@ private struct Screen: Codable {
                 card(r.item,r.provider+" · "+r.area+" · "+r.outcome)
                 card(price(r.total),r.cancelled==true ? "No charge":"Subtotal "+price(r.amount)+"\nTax "+price(r.tax))
                 if market.eligible(r){button(r.review==nil ? "Rate purchase":"Edit rating","rating")}
+                if let status = market.ratingStatus(r) { note(status) }
                 if market.members.indices.contains(r.seller){button("Shop reviews","reviews",r.seller,link:true)}
                 if r.issued {button("View document","historyDocument")} else {note("No document issued.")}
             }
@@ -909,7 +910,8 @@ private struct Screen: Codable {
             for i in (1...5).reversed(){note("\(i) ★   ·   \(stats.buckets[i-1])")}
             if stats.count==0 {note("No ratings yet. Reviews appear after a completed purchase.")}
             saves(reviewedShop)
-            for (i,r) in market.records.enumerated() where r.seller==reviewedShop {
+            // Only reviews that count toward the stars are listed as verified purchases.
+            for (i, r) in market.records.enumerated() where r.seller == reviewedShop && market.verifiedPurchase(r) {
                 guard let review=r.review else{continue}
                 b.append(portrait(r.buyer))
                 card("Shop \(review.shop) ★ · Service \(review.service) ★","Verified · "+Days.text(review.written)+"\n"+review.text)
