@@ -320,6 +320,47 @@ import Foundation
         let foreign=receipts.orderNotices.first{$0.user != receipts.current}!
         let denied=try step("noticeOrder",0,["result":foreign.id])
         precondition(denied["route"] as? String=="alerts" && receipts.notifiedOrder(foreign.id)==nil)
+        // The demo shop's stale listing appears as a stock reminder that opens its editor and can be confirmed once.
+        let stockRow = (denied["blocks"] as! [[String: Any]]).first { $0["action"] as? String == "noticeStock" }!
+        precondition((stockRow["title"] as! String).contains("PVC elbow 25 mm"))
+        // A sale earlier in this flow moved its stock, which answered that reminder. Age the dates by a week.
+        precondition(!(denied["blocks"] as! [[String: Any]]).contains { $0["action"] as? String == "confirmStock" })
+        var session = try JSONSerialization.jsonObject(with: Data(state.utf8)) as! [String: Any]
+        var agedStore = session["market"] as! [String: Any]
+        var members = agedStore["members"] as! [[String: Any]]
+        var profile = members[0]["profile"] as! [String: Any]
+        var listings = profile["listings"] as! [[String: Any]]
+        let k = listings.firstIndex { $0["name"] as? String == "PVC elbow 25 mm" }!
+        listings[k]["stockChecked"] = OrderService.now - OrderConfig.staleStock - 60
+        listings[k].removeValue(forKey: "stockReminded")
+        profile["listings"] = listings
+        members[0]["profile"] = profile
+        agedStore["members"] = members
+        session["market"] = agedStore
+        state = String(decoding: try JSONSerialization.data(withJSONObject: session), as: UTF8.self)
+        let due = try step("alerts")
+        precondition(
+            (due["blocks"] as! [[String: Any]]).filter { $0["action"] as? String == "confirmStock" }.count == 1)
+        let stockEditor = try step("noticeStock", stockRow["index"] as! Int)
+        precondition(stockEditor["route"] as? String == "editor")
+        let stockAlerts = try step("back")
+        precondition(stockAlerts["route"] as? String == "alerts")
+        let confirmRow = (stockAlerts["blocks"] as! [[String: Any]]).first {
+            $0["action"] as? String == "confirmStock"
+        }!
+        let confirmed = try step("confirmStock", confirmRow["index"] as! Int)
+        let confirmedBlocks = confirmed["blocks"] as! [[String: Any]]
+        precondition(
+            !confirmedBlocks.contains { $0["action"] as? String == "confirmStock" }
+                && confirmedBlocks.contains { $0["action"] as? String == "noticeStock" })
+        let stocked = try JSONDecoder().decode(Market.self, from: Data((confirmed["storage"] as! String).utf8))
+        let elbow = stocked.members[0].profile.listings.first { $0.name == "PVC elbow 25 mm" }!
+        precondition(stocked.current == 0 && !stocked.stockCheckDue(elbow.id))
+        // A device notification for a stock notice opens the same editor.
+        let stockNotice = stocked.orderNotices.first { $0.kind == .stockCheck && $0.user == 0 }!
+        let tapped = try step("noticeOrder", 0, ["result": stockNotice.id])
+        precondition(tapped["route"] as? String == "editor")
+        try step("back")
         try step("shop");try step("role",0)
         let wallet=try step("ordersWallet")
         precondition(wallet["orderPage"] as? String=="wallet")

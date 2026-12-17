@@ -86,7 +86,7 @@ struct ShopHome:View {
         .toolbar {
             if !buyer {ToolbarItem(placement:.topBarTrailing){Button {editor=Listing()} label:{Label("Add listing",systemImage:"plus")}}}
         }
-        .sheet(item:$editor){ item in ListingEditor(listing:item,provider:market.shop,tax:{ShopService.get(market,market.current,$0 ?? WalletService.primary).tax},shops:WalletService.shops(market),busy:market.blockedHours(market.current),onSave:{guard market.canSave($0) else{return false};market.save($0);return true}) }
+            .sheet(item: $editor) { item in OwnerListingEditor(market: $market, listing: item) }
             .sheet(item: $viewing) { selected in
                 if let match = results.first(where: { $0.id == selected.id }) {
                     NavigationStack {
@@ -310,14 +310,56 @@ struct ListingDetail:View {
     }
 }
 
+// The signed-in owner's listing editor, opened from Shop and from stock notices.
+struct OwnerListingEditor: View {
+    @Binding var market: Market
+    let listing: Listing
+    var body: some View {
+        ListingEditor(
+            listing: listing, provider: market.shop,
+            tax: { ShopService.get(market, market.current, $0 ?? WalletService.primary).tax },
+            shops: WalletService.shops(market), busy: market.blockedHours(market.current),
+            onSave: {
+                guard market.canSave($0) else { return false }
+                market.save($0)
+                return true
+            })
+    }
+}
+
 struct Alerts:View {
     @State private var order:OrderRoute?
+    @State private var editing: Listing?
     @Binding var market:Market
     var body:some View {
         List {
             Toggle("In-app notifications",isOn:$market.me.notifications)
             if market.me.notifications {
                 Button("Enable device notifications"){DeviceAlerts.enable()}
+                let stock = NotificationService.inbox(market).filter { $0.kind != nil }
+                if !stock.isEmpty {
+                    Section("Stock") {
+                        ForEach(stock) { n in
+                            if let item = market.notifiedListing(n.id) {
+                                Button {
+                                    editing = item
+                                } label: {
+                                    VStack(alignment: .leading) {
+                                        Text(n.message)
+                                        Text(n.detail).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }.accessibilityIdentifier("noticeStock")
+                                // One confirm action per open reminder, under its newest notice.
+                                if n.kind == .stockCheck, market.stockCheckDue(item.id),
+                                    stock.first(where: { $0.kind == .stockCheck && $0.listing == item.id })?.id == n.id
+                                {
+                                    Button("Still in stock") { OrderService.confirmStock(&market, listing: item.id) }
+                                        .accessibilityIdentifier("confirmStock")
+                                }
+                            }
+                        }
+                    }
+                }
                 Section("Order updates"){
                     ForEach(NotificationService.inbox(market)){n in
                         if let linked=market.notifiedOrder(n.id) {
@@ -344,6 +386,7 @@ struct Alerts:View {
                 }
             }
         }.marketList($market).navigationTitle("Notifications").sheet(item:$order){OrderSheet(market:$market,flow:$0.flow)}
+        .sheet(item: $editing) { OwnerListingEditor(market: $market, listing: $0) }
     }
 }
 

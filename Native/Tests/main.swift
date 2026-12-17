@@ -920,3 +920,195 @@ do {
     precondition(market.documents.first?.number==bill.number && market.me.desk.orders.isEmpty)
     print("Required fields, closed shops, shop chat, OTP reset, media cleanup and financial anonymization passed.")
 }
+
+// Feature 3: one stock deduction point, shared reservations, restock and freshness notices.
+do {
+    let start = OrderService.now
+    let interval = OrderConfig.staleStock
+    var m = Market()
+    m.installOrderSamples()
+    let buyer = m.current
+    OrderService.reconcile(&m, now: start)
+    // The seeded demo shop has one listing due for a check. Fictional shops get a date but no reminders.
+    let demoChecks = m.orderNotices.filter { $0.kind == .stockCheck && $0.user == buyer }
+    precondition(demoChecks.count == 1 && m.notifiedListing(demoChecks[0].id)?.name == "PVC elbow 25 mm")
+    precondition(m.members[11].profile.listings.filter { !$0.service }.allSatisfy { $0.stockChecked != nil })
+    precondition(!m.orderNotices.contains { $0.user == 11 && $0.kind != nil })
+
+    precondition(m.register("25700017777", "stock-proof", ["Stock", "", "Seller"]))
+    let seller = m.current
+    publishShop(&m)
+    m.save(
+        Listing(
+            name: "Flour bag", summary: "Flour", details: "One 5 kg bag of maize flour", stock: 6, price: 9000,
+            service: false))
+    m.save(Listing(name: "Clay pot", summary: "Pot", details: "Cooking pot", stock: 4, price: 5000, service: false))
+    m.save(Listing(name: "Delivery help", summary: "Help", details: "Carry goods", price: 3000))
+    func id(_ name: String) -> String { m.members[seller].profile.listings.first { $0.name == name }!.id }
+    let flour = id("Flour bag")
+    let pot = id("Clay pot")
+    let help = id("Delivery help")
+    func item(_ key: String) -> Listing { m.members[seller].profile.listings.first { $0.id == key }! }
+    func checks() -> [OrderNotice] { m.orderNotices.filter { $0.user == seller && $0.kind == .stockCheck } }
+    func restocks() -> [OrderNotice] { m.orderNotices.filter { $0.user == seller && $0.kind == .restock } }
+    precondition(item(flour).stockChecked != nil && item(help).stockChecked == nil)
+
+    // Two quantities on two lines: a declined payment changes nothing, a paid one deducts once.
+    m.current = buyer
+    precondition(OrderService.change(&m, seller, flour, 2) && OrderService.change(&m, seller, pot, 1))
+    let cart = OrderService.checkout(m, seller: seller)!
+    precondition(OrderService.submit(&m, cart, approved: false) != nil && item(flour).remaining == 6)
+    precondition(OrderService.submit(&m, cart, approved: true, now: start) == nil)
+    precondition(item(flour).remaining == 4 && item(pot).remaining == 3 && m.reserved(flour, seller: seller) == 0)
+    precondition(item(flour).stockChecked == start)
+    precondition(OrderService.submit(&m, cart, approved: true, now: start) != nil && item(flour).remaining == 4)
+    m.current = seller
+    for a in ["accept", "advance", "advance", "advance"] { precondition(OrderService.act(&m, cart.id, a, now: start)) }
+    m.current = buyer
+    precondition(
+        OrderService.act(&m, cart.id, "confirm", now: start) && item(flour).remaining == 4 && item(pot).remaining == 3)
+    precondition(OrderService.act(&m, cart.id, "return", reason: "Cracked", now: start))
+    m.current = seller
+    precondition(
+        OrderService.act(&m, cart.id, "approve", now: start) && item(flour).remaining == 6 && item(pot).remaining == 4)
+
+    // An accepted Ask offer for a listed good holds no stock until it is placed and paid.
+    m.current = buyer
+    var ask = AskDraft(text: "Flour bag in Kinama")
+    AIService.suggest(&ask)
+    ask.edit("Quantity")
+    ask.quantity = "3"
+    precondition(m.matches(ask).contains { $0.quote.seller == seller && $0.quote.listingID == flour })
+    m.submit(ask)
+    let askKey = m.desk.selected!.key!
+    m.current = seller
+    let card = ChatService.nearby(m).first { $0.id == askKey }!
+    let thread = ChatService.respond(
+        &m, card, price: 27000, slot: ChatService.slots(m.shop)[0], text: "Three bags ready")!
+    m.current = buyer
+    precondition(ChatService.accept(&m, thread))
+    let negotiated = m.trades.first { $0.ask == askKey }!
+    precondition(negotiated.listingIDs == [flour] && negotiated.products[0].quantity == 3 && !negotiated.service)
+    precondition(negotiated.placed == nil && m.reserved(flour, seller: seller) == 0)
+    precondition(MatchingService.available(m, seller: seller, item: item(flour), quantity: 6))
+    precondition(OrderService.submit(&m, negotiated, approved: true, now: start) == nil && item(flour).remaining == 3)
+
+    // A cash order reserves units until the seller confirms receipt, then deducts them once.
+    precondition(OrderService.change(&m, seller, flour, 2))
+    var cash = OrderService.checkout(m, seller: seller)!
+    cash.payment.method = .cash
+    precondition(OrderService.submit(&m, cash, approved: true, now: start) == nil)
+    precondition(item(flour).remaining == 3 && m.reserved(flour, seller: seller) == 2)
+    precondition(MatchingService.available(m, seller: seller, item: item(flour), quantity: 1))
+    precondition(
+        !MatchingService.available(m, seller: seller, item: item(flour), quantity: 2)
+            && !OrderService.change(&m, seller, flour, 2))
+    m.current = seller
+    var short = m
+    let slot = short.members[seller].profile.listings.firstIndex { $0.id == flour }!
+    short.members[seller].profile.listings[slot].stock = 1
+    precondition(
+        OrderService.act(&short, cash.id, "accept", now: start)
+            && !OrderService.act(&short, cash.id, "cash", now: start))
+    precondition(
+        short.trades.first { $0.id == cash.id }?.bill == nil && short.members[seller].profile.listings[slot].stock == 1)
+    precondition(
+        OrderService.act(&m, cash.id, "accept", now: start) && OrderService.act(&m, cash.id, "cash", now: start))
+    precondition(item(flour).remaining == 1 && m.reserved(flour, seller: seller) == 0 && restocks().isEmpty)
+    precondition(!OrderService.act(&m, cash.id, "cash", now: start) && item(flour).remaining == 1)
+
+    // Cancelling a paid order before acceptance restores its units.
+    m.current = buyer
+    precondition(OrderService.change(&m, seller, pot, 2))
+    let cancelled = OrderService.checkout(m, seller: seller)!
+    precondition(OrderService.submit(&m, cancelled, approved: true, now: start) == nil && item(pot).remaining == 2)
+    precondition(OrderService.act(&m, cancelled.id, "cancel", now: start) && item(pot).remaining == 4)
+
+    // Selling the last unit hides the listing and sends one notice to its owner only.
+    precondition(OrderService.change(&m, seller, flour, 1))
+    let last = OrderService.checkout(m, seller: seller)!
+    precondition(OrderService.submit(&m, last, approved: true, now: start) == nil && item(flour).remaining == 0)
+    precondition(restocks().count == 1 && restocks()[0].listing == flour && restocks()[0].shop == WalletService.primary)
+    precondition(
+        m.notifiedListing(restocks()[0].id) == nil
+            && !NotificationService.inbox(m).contains { $0.kind != nil && $0.user != buyer })
+    precondition(!MatchingService.available(m, seller: seller, item: item(flour), quantity: 1))
+    // A reservation alone hides a listing but is not a restock.
+    precondition(OrderService.change(&m, seller, pot, 4))
+    var hold = OrderService.checkout(m, seller: seller)!
+    hold.payment.method = .cash
+    precondition(OrderService.submit(&m, hold, approved: true, now: start) == nil && item(pot).remaining == 4)
+    precondition(!MatchingService.available(m, seller: seller, item: item(pot), quantity: 1) && restocks().count == 1)
+    precondition(
+        OrderService.act(&m, hold.id, "cancel", now: start)
+            && MatchingService.available(m, seller: seller, item: item(pot), quantity: 1))
+    // Restocking makes it visible again. The next depletion sends a new notice.
+    m.current = seller
+    precondition(m.notifiedListing(restocks()[0].id)?.id == flour)
+    var refill = item(flour)
+    refill.stock = 2
+    m.save(refill)
+    m.current = buyer
+    precondition(
+        MatchingService.available(m, seller: seller, item: item(flour), quantity: 2)
+            && OrderService.change(&m, seller, flour, 2))
+    let again = OrderService.checkout(m, seller: seller)!
+    precondition(
+        OrderService.submit(&m, again, approved: true, now: start) == nil && item(flour).remaining == 0
+            && restocks().count == 2)
+
+    // Services never touch stock.
+    var visit = OrderService.checkout(m, seller: seller, service: help)!
+    visit.address = "Kinama"
+    visit.slot = OrderService.slots(m, seller, now: start).first
+    precondition(OrderService.submit(&m, visit, approved: true, now: start) == nil && item(help).stock == nil)
+
+    // Freshness: no reminder before 7 days, one at day 7, nothing more until the next interval.
+    m.current = seller
+    m.save(Listing(name: "Eggs tray", summary: "Eggs", details: "Thirty eggs", stock: 10, price: 12000, service: false))
+    m.save(
+        Listing(name: "Milk crate", summary: "Milk", details: "Twelve bottles", stock: 0, price: 15000, service: false))
+    let eggs = id("Eggs tray")
+    let milk = id("Milk crate")
+    func eggChecks() -> [OrderNotice] { checks().filter { $0.listing == eggs } }
+    let fresh = item(eggs).stockChecked!
+    OrderService.reconcile(&m, now: fresh + interval - 1)
+    precondition(eggChecks().isEmpty)
+    OrderService.reconcile(&m, now: fresh + interval)
+    precondition(
+        eggChecks().count == 1 && m.stockCheckDue(eggs)
+            && !checks().contains { $0.listing == milk || $0.listing == help })
+    OrderService.reconcile(&m, now: fresh + interval + 3600)
+    precondition(eggChecks().count == 1)
+    // A relaunch reloads the store without repeating the reminder.
+    var reloaded = try JSONDecoder().decode(Market.self, from: JSONEncoder().encode(m))
+    OrderService.reconcile(&reloaded, now: fresh + interval + 7200)
+    precondition(
+        reloaded.orderNotices.filter { $0.user == seller && $0.kind == .stockCheck && $0.listing == eggs }.count == 1)
+    // Only the owner can open or confirm it.
+    m.current = buyer
+    precondition(
+        !OrderService.confirmStock(&m, listing: eggs, now: fresh + interval + 60)
+            && m.notifiedListing(eggChecks()[0].id) == nil)
+    precondition(!NotificationService.inbox(m).contains { $0.user == seller })
+    m.current = seller
+    precondition(m.notifiedListing(eggChecks()[0].id)?.id == eggs)
+    precondition(OrderService.confirmStock(&m, listing: eggs, now: fresh + interval + 60) && !m.stockCheckDue(eggs))
+    OrderService.reconcile(&m, now: fresh + 2 * interval + 59)
+    precondition(eggChecks().count == 1)
+    OrderService.reconcile(&m, now: fresh + 2 * interval + 60)
+    precondition(eggChecks().count == 2)
+    // An unanswered reminder repeats once per interval.
+    OrderService.reconcile(&m, now: fresh + 3 * interval + 59)
+    precondition(eggChecks().count == 2)
+    OrderService.reconcile(&m, now: fresh + 3 * interval + 60)
+    precondition(eggChecks().count == 3 && !checks().contains { $0.listing == milk })
+    // With in-app notifications off, notices are kept but not shown.
+    m.me.notifications = false
+    precondition(NotificationService.inbox(m).isEmpty)
+    m.me.notifications = true
+    precondition(NotificationService.inbox(m).contains { $0.kind == .stockCheck })
+    print(
+        "Stock passed one deduction, cart, Ask and cash reservations, refunds, services, restock and freshness notices."
+    )
+}

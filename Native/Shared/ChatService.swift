@@ -189,7 +189,14 @@ enum ChatService {
         let shop=r.targetShop ?? WalletService.primary
         let provider=ShopService.provider(m,m.current,shop)
         var q=Quote(shop:provider.name,total:price,minutes:0,seller:m.current,km:card.km,availability:slot)
-        q.listingID=m.shop.listings.first{$0.enabled && ($0.walletShop ?? WalletService.primary)==shop && AIService.category($0.name)==r.category}?.id
+        // A goods listing moves stock when paid, so it must name the requested item. Otherwise the offer stays unlisted.
+        let key = AIService.clean(r.itemKey ?? "")
+        q.listingID =
+            m.shop.listings.first {
+                $0.enabled && ($0.walletShop ?? WalletService.primary) == shop
+                    && AIService.category($0.name) == r.category
+                    && ($0.service || (!key.isEmpty && AIService.clean($0.name).contains(key)))
+            }?.id
         q.thread=id
         q.messages=[ChatMessage(sender:m.current,body:message,offer:price)]
         if let existing {m.members[card.buyer].desk.orders[i].quotes[existing]=q}

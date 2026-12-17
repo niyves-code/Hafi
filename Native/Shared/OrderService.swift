@@ -182,26 +182,86 @@ enum OrderService {
         r.orderOnly=true
         m.members[o.buyer].desk.orders.append(r)
     }
-    static func adjustStock(_ m:inout Market,_ o:inout Trade,take:Bool){
+    // Lines that move physical stock: a goods line with a concrete listing and a positive quantity.
+    // A negotiated good without a listing has no stock to take.
+    static func stockLines(_ o: Trade) -> [(listing: String, quantity: Int)] {
+        guard !o.service else { return [] }
+        var lines = [(listing: String, quantity: Int)]()
+        for (i, id) in o.listingIDs.enumerated() where !id.isEmpty && o.products.indices.contains(i) {
+            if let k = lines.firstIndex(where: { $0.listing == id }) {
+                lines[k].quantity += o.products[i].quantity
+            } else {
+                lines.append((id, o.products[i].quantity))
+            }
+        }
+        return lines
+    }
+    // Every line is checked before any stock changes.
+    static func canTake(_ m: Market, _ o: Trade) -> Bool {
+        guard !o.service, !o.stockTaken else { return true }
+        for line in stockLines(o) {
+            guard line.quantity > 0,
+                let p = m.members[o.seller].profile.listings.first(where: { $0.id == line.listing }),
+                !p.service, p.remaining >= line.quantity
+            else { return false }
+        }
+        return true
+    }
+    // The only place physical stock changes for an order: taken at payment, restored on reversal.
+    static func adjustStock(_ m: inout Market, _ o: inout Trade, take: Bool, now: Double = now) {
         guard !o.service,o.stockTaken != take else{return}
-        for (i,id) in o.listingIDs.enumerated(){
-            guard let j=m.members[o.seller].profile.listings.firstIndex(where:{$0.id==id}) else{continue}
-            let count=m.members[o.seller].profile.listings[j].remaining
-            m.members[o.seller].profile.listings[j].stock=count+(take ? -1:1)*o.products[i].quantity
+        for line in stockLines(o) {
+            guard let j = m.members[o.seller].profile.listings.firstIndex(where: { $0.id == line.listing }) else {
+                continue
+            }
+            let before = m.members[o.seller].profile.listings[j].remaining
+            m.members[o.seller].profile.listings[j].stock = before + (take ? -1 : 1) * line.quantity
+            m.members[o.seller].profile.listings[j].stockChecked = now
+            if take && before > 0 && before - line.quantity <= 0 {
+                NotificationService.stock(
+                    &m, seller: o.seller, listing: m.members[o.seller].profile.listings[j], kind: .restock, time: now,
+                    reference: o.id)
+            }
         }
         o.stockTaken=take
+    }
+    // Asks a seller to confirm stocked goods untouched for the stale interval, once per interval.
+    // Listings without a date get one first, so older stores do not receive a burst of reminders.
+    static func checkStock(_ m: inout Market, now: Double = now) {
+        for s in m.members.indices {
+            let owner = m.members[s]
+            let reachable = !owner.identity.isEmpty && owner.erased != true
+            for j in owner.profile.listings.indices where !owner.profile.listings[j].service {
+                let item = owner.profile.listings[j]
+                guard let checked = item.stockChecked else {
+                    m.members[s].profile.listings[j].stockChecked = now
+                    continue
+                }
+                guard reachable, item.enabled, item.remaining > 0, now - checked >= OrderConfig.staleStock,
+                    item.stockReminded.map({ now - $0 >= OrderConfig.staleStock }) ?? true
+                else { continue }
+                m.members[s].profile.listings[j].stockReminded = now
+                NotificationService.stock(
+                    &m, seller: s, listing: m.members[s].profile.listings[j], kind: .stockCheck, time: now,
+                    reference: String(Int(now)))
+            }
+        }
+    }
+    // The owner confirms the current count without editing it.
+    @discardableResult static func confirmStock(_ m: inout Market, listing: String, now: Double = now) -> Bool {
+        guard let j = m.shop.listings.firstIndex(where: { $0.id == listing }), !m.shop.listings[j].service else {
+            return false
+        }
+        m.shop.listings[j].stockChecked = now
+        return true
     }
     static func available(_ m:Market,_ o:Trade)->Bool {
         for (i,id) in o.listingIDs.enumerated() where !id.isEmpty {
             guard let p=m.members[o.seller].profile.listings.first(where:{$0.id==id}),p.service==o.service else{return false}
             if o.placed==nil && (!p.available || !p.enabled){return false}
             if o.duration==nil && o.placed==nil && o.ask==nil && BillLine(p,quantity:o.products[i].quantity) != o.products[i] {return false}
-            if !o.service {
-                var reserved=0
-                for other in m.trades where other.seller==o.seller && !other.stockTaken && other.placed != nil && !other.closed && other.id != o.id {
-                    if let j=other.listingIDs.firstIndex(of:id){reserved+=other.products[j].quantity}
-                }
-                if p.remaining-reserved<o.products[i].quantity{return false}
+            if !o.service && m.unreserved(p, seller: o.seller, excluding: o.id) < o.products[i].quantity {
+                return false
             }
         }
         return true
@@ -261,9 +321,9 @@ enum OrderService {
         return nil
     }
     private static func paid(_ m:inout Market,_ o:inout Trade,_ t:Double)->Bool {
-        guard let id=InvoiceService.paidOrder(&m,o,day:day(t)) else{return false}
+        guard canTake(m, o), let id = InvoiceService.paidOrder(&m, o, day: day(t)) else { return false }
         o.bill=id
-        adjustStock(&m,&o,take:true)
+        adjustStock(&m, &o, take: true, now: t)
         let before=o.stage
         event(&m,&o,.paid,t,o.payment.method == .cash ? "Paid · Cash received":"Paid")
         if o.payment.method == .cash {o.stage=before}
@@ -296,7 +356,7 @@ enum OrderService {
             m.current=user
             guard o.credit != nil else{return false}
         }
-        adjustStock(&m,&o,take:false)
+        adjustStock(&m, &o, take: false, now: t)
         closeChat(&m,o,false)
         if let j=m.records.firstIndex(where:{$0.id==o.id}) {m.records[j].cancelled=true}
         return true
@@ -312,6 +372,7 @@ enum OrderService {
                 m.trades[i]=o
             }
         }
+        checkStock(&m, now: now)
     }
     @discardableResult static func act(_ m:inout Market,_ id:String,_ action:String,reason:String="",photos:[Attachment]=[],now:Double=now)->Bool {
         reconcile(&m,now:now)

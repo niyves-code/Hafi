@@ -208,7 +208,7 @@ struct OrderFlow:Codable {
                             let line=BillLine(item,quantity:entry.count)
                             total+=line.total
                             b.append(Block("quantity",item.name,String(entry.count),"o.adjust",[],i))
-                            note(money(line.total)+" · \(item.remaining) in stock")
+                            note(money(line.total) + " · \(m.unreserved(item,seller:seller)) available")
                         }else {note("Listing unavailable")}
                         button("Remove","remove",i)
                     }

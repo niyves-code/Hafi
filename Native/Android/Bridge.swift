@@ -198,7 +198,8 @@ private struct Screen: Codable {
         if ["ask","shop","history","more","again","logout"].contains(key){trail=[]}
         let links=[
             "chats","openRoom","chat","problem","chatOrder","askOrder","purchase","pick","acceptOffer",
-            "billRef","historyDocument","verifyLink","noticeOrder","noticeAsk","noticePurchase","chatAsk",
+            "billRef", "historyDocument", "verifyLink", "noticeOrder", "noticeStock", "noticeAsk", "noticePurchase",
+            "chatAsk",
             "o.chat","o.bill","o.credit","o.rate","details","edit","add","reviews","showDocument","invoice",
             "rating","ordersBuyer","ordersSeller","ordersRider","ordersFees","ordersWallet","ordersCart","listBills",
             "shops","shopProfile","phoneNumber","phoneCode","emailEdit","changePassword","resetPhone","resetCode","help","reportIssue","termsPage","privacyPage","deleteWarning","blockers","deleteFinal","shopChat",
@@ -260,8 +261,29 @@ private struct Screen: Codable {
         let names=[text("first"),text("middle"),text("last")]
         switch k {
         case "noticeOrder":
-            if let order=market.notifiedOrder(inputs["result"] ?? "") {openFlow(order)}
-            else {page="alerts";error="Order unavailable for this account."}
+            let id = inputs["result"] ?? ""
+            if let order = market.notifiedOrder(id) {
+                openFlow(order)
+            } else if let item = market.notifiedListing(id),
+                let i = market.shop.listings.firstIndex(where: { $0.id == item.id })
+            {
+                perform("edit", i, [:])
+            } else {
+                page = "alerts"
+                error = "Order unavailable for this account."
+            }
+        case "noticeStock":
+            guard market.shop.listings.indices.contains(index) else {
+                page = "alerts"
+                error = "Listing unavailable for this account."
+                return
+            }
+            perform("edit", index, [:])
+        case "confirmStock":
+            guard market.shop.listings.indices.contains(index),
+                OrderService.confirmStock(&market, listing: market.shop.listings[index].id)
+            else { return }
+            feedback = "Stock confirmed · " + market.shop.listings[index].name
         case "noticeAsk":
             guard core.orders.indices.contains(index) else{return}
             core.perform("open",value:index);page="core"
@@ -602,7 +624,21 @@ private struct Screen: Codable {
             toggle("In-app notifications","notifications",market.me.notifications)
             if market.me.notifications {
                 button("Enable device notifications","enablePush",link:true)
-                for n in NotificationService.inbox(market){b.append(Block("row",n.message,n.detail,"noticeOrder",[n.id]))}
+                let notices = NotificationService.inbox(market)
+                var asked = Set<String>()
+                for n in notices where n.kind != nil {
+                    guard let i = market.shop.listings.firstIndex(where: { $0.id == n.listing }) else { continue }
+                    row(n.message, n.detail, "noticeStock", i)
+                    // One confirm action per open reminder, under its newest notice.
+                    if n.kind == .stockCheck, market.stockCheckDue(market.shop.listings[i].id),
+                        asked.insert(market.shop.listings[i].id).inserted
+                    {
+                        button("Still in stock", "confirmStock", i, link: true)
+                    }
+                }
+                for n in notices where n.kind == nil {
+                    b.append(Block("row", n.message, n.detail, "noticeOrder", [n.id]))
+                }
                 if market.purchases.isEmpty && core.orders.isEmpty {note("No activity yet. Start an Ask to see updates here.")}
                 for (i,r) in core.orders.enumerated() where market.me.account.alerts[2] && r.orderOnly != true {row(r.label,"\(r.quotes.count) quotes","noticeAsk",i)}
                 for (i,r) in market.purchases.enumerated() where market.me.account.alerts[3]{row(r.issued ? "Invoice ready":"Purchase",r.item,"noticePurchase",i)}

@@ -48,6 +48,8 @@ struct Listing: Codable, Equatable, Identifiable {
     var walletShop:String?
     var stock:Int?
     var remaining:Int {stock ?? OrderConfig.initialStock}
+    // Last stock movement or seller confirmation, and the last freshness reminder. Epoch seconds.
+    var stockChecked: Double?, stockReminded: Double?
     var unit:String?,discount:Int?
     var saleUnit:String {unit?.isEmpty==false ? unit!:(service ? "service":"item")}
     var price = 0, rate = 0 // BIF and basis points
@@ -180,11 +182,18 @@ struct Market: Codable, Equatable {
         me.details=me.account;me.shops=[:]
         return true
     }
-    func reserved(_ listing:String,seller:Int?=nil)->Int {
-        trades.filter{$0.seller==(seller ?? current) && !$0.closed && $0.completed==nil}.reduce(0){count,o in
-            guard let i=o.listingIDs.firstIndex(of:listing) else{return count}
-            return count+(o.stockTaken ? 0:o.products[i].quantity)
+    // Units held by placed orders whose stock is not taken yet. Unplaced drafts hold nothing.
+    func reserved(_ listing: String, seller: Int? = nil, excluding order: String? = nil) -> Int {
+        trades.filter {
+            $0.seller == (seller ?? current) && $0.placed != nil && !$0.closed && !$0.stockTaken && $0.id != order
+        }.reduce(0) { count, o in
+            guard let i = o.listingIDs.firstIndex(of: listing), o.products.indices.contains(i) else { return count }
+            return count + o.products[i].quantity
         }
+    }
+    // Ask, search, cart, checkout and payment all use this count.
+    func unreserved(_ item: Listing, seller: Int, excluding order: String? = nil) -> Int {
+        max(0, item.remaining - reserved(item.id, seller: seller, excluding: order))
     }
     func inUse(_ listing:String)->Bool {
         trades.contains{$0.seller==current && !$0.closed && $0.listingIDs.contains(listing) && ($0.completed==nil || $0.canReturn(OrderService.now))}
@@ -197,8 +206,19 @@ struct Market: Codable, Equatable {
     }
     mutating func save(_ listing:Listing) {
         guard canSave(listing) else{return}
-        if let i=shop.listings.firstIndex(where:{$0.id==listing.id}) {shop.listings[i]=listing}
-        else {shop.listings.insert(listing,at:0)}
+        var saved = listing
+        // Saving goods from the editor confirms the stock count shown there.
+        if !saved.service {
+            saved.stockChecked = OrderService.now
+        } else {
+            saved.stockChecked = nil
+            saved.stockReminded = nil
+        }
+        if let i = shop.listings.firstIndex(where: { $0.id == listing.id }) {
+            shop.listings[i] = saved
+        } else {
+            shop.listings.insert(saved, at: 0)
+        }
     }
     mutating func log(seller:Int,item:Listing,date:Int,issued:Bool=false,sample:Bool=false){
         let owner=members[seller].profile

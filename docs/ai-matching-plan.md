@@ -1,6 +1,6 @@
 # Hafi AI matching plan
 
-**Feature 1 approved.** Feature 2 builds on `4080e12` on `feature/ai-matching`, originally branched from `develop` at `1a63d65`. All processing stays local. No release build, backend integration or merge is part of this work. The following inventory describes the app before Feature 1.
+**Feature 1 approved.** Feature 2 builds on `4080e12` and Feature 3 on `ea4281b`, both on `feature/ai-matching`, originally branched from `develop` at `1a63d65`. All processing stays local. No release build, backend integration or merge is part of this work. The following inventory describes the app before Feature 1.
 
 ## What exists
 
@@ -135,6 +135,8 @@ The approved reference is Feature 1 at `4080e12`, measured from `Native/` with X
 | `xcrun swift-format lint --strict $(git ls-files '*.swift') 2>&1` | 44,842 | 44,824 | 18 |
 | `xcrun swift-format lint --strict --configuration '{"indentation":{"spaces":4},"lineLength":120}' $(git ls-files '*.swift') 2>&1` | 35,873 | 35,855 | 18 |
 
+**Feature 3 baseline, accepted by the owner.** 44,797 default diagnostic lines (44,779 errors) and 34,752 four-space lines (34,734 errors). The four-space total fell. The default total rose by 354 because the unconfigured formatter expects two-space indentation and 100 columns: 497 of its 584 findings on Feature 3's added lines are indentation. New code formatted for the project's four-space style cannot satisfy both. Compare later features with these totals.
+
 Set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` and stage new Swift files before counting. Both strict invocations return 1 on the accepted formatting backlog. Capture their complete output, count lines with `wc -l` and errors with `grep -c ': error:'`. Neither total may increase. Continue using the four-space, 120-column configuration for changed lines. Intersect the reported file and line numbers with the added lines from `git diff --relative -U0 <previous-commit> -- '*.swift'`, including whole new files. Require zero findings there. A tool error, missing file or incomplete run is a failure. Repository-wide reformatting is deferred.
 
 **Stop rule.** A new lint finding on changed lines, an increased baseline, a failed or skipped test, an unavailable required runner or an incomplete lint run blocks completion and the next feature. Fix and rerun the full checks. If blocked, record and report the exact blocker. Passing local mocks does not verify production AI, cross-device stock or remote notifications.
@@ -145,7 +147,7 @@ Set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` and stage new Swi
 | --- | --- | --- | --- | --- |
 | 1. Understanding | Local request interpretation on both platforms | Shared, bridge, iOS and Android tests below | See validation below | Formatting backlog accepted as the baseline above. |
 | 2. Matching | Local nearby search and private match chat | Shared, bridge and native regressions | Passed full suites and baseline checks below | Mock data only. Tooling warnings documented below. |
-| 3. Stock | Pending | None | Not run | Inventory and reminders |
+| 3. Stock | One validated deduction point, shared reservations, restock and freshness notices | Shared, bridge, iOS and Android tests below | See validation below | Mock data only. Closed-app reminders need a server. |
 | 4. Past sellers | Pending | None | Not run | Sale history and fallback |
 | 5. Listing | Pending | None | Not run | Prefill and confirmation |
 | 6. Ratings | Pending | None | Not run | Completion checks and ranking |
@@ -228,3 +230,24 @@ For the changed-line comparison, intersect the four-space diagnostics by file an
 | Swift lint | Default strict output fell from 44,842 to 44,443 lines (44,425 errors and 18 notes). Four-space strict output fell from 35,873 to 34,953 (34,935 errors and 18 notes). Both returned 1 as expected. Across 661 added lines in 16 Swift files, the four-space changed-line check found zero diagnostics. The unconfigured formatter still reports 698 on those lines due to its different indentation, line length and blank-line rules. |
 
 **Limitations.** The tests use simulated coordinates, accounts, inventory and chats on a single device. They do not validate real GPS accuracy, concurrent inventory updates or remote message delivery. Stock reminders and past-seller fallback remain separate features.
+
+### Feature 3 implementation and validation
+
+**Deduction.** `OrderService.paid` remains the single point that takes goods stock, on digital payment or confirmed cash receipt. `canTake` checks every line before any mutation, and the payment fails without change if a listing is missing or short. Completion never deducts. Cancellation, declines, timeouts and approved returns restore stock through the same `adjustStock`. A goods line moves stock only with a concrete listing and a positive quantity. A negotiated good without a listing moves none. A Nearby reply now attaches a goods listing only when its name contains the request's item key, so an offer cannot deduct an unrelated product in the same category.
+
+**Reservations.** Ask, buyer search, cart, checkout and payment use one count, `Market.unreserved`. Placed orders whose stock is not yet taken reserve units. Unplaced drafts, including accepted Ask offers, hold nothing and are revalidated when submitted. The cart shows available rather than physical units.
+
+**Notices.** When a sale takes a listing from positive to zero, its owner gets one restock notice, deduplicated by the depleting order. A reservation alone hides a listing without a notice. Stocked goods with no movement or confirmation for `OrderConfig.staleStockDays` (7) get "Do you still have …?", repeated at most once per interval while unanswered. A sale, restore, editor save or "Still in stock" resets the timer. `OrderService.reconcile` runs the check on launch, resume and each reconciliation with an injectable clock. Listings without a date get one on first check, so older stores receive no burst. Reminders go only to accounts that can sign in. Notices carry an optional kind, listing, shop and key, so older stores still decode. Both clients list them under Stock in Notifications, open the listing editor from the notice or a device notification, and offer "Still in stock" once per open reminder. Device notifications use the existing permissions and are titled "Hafi · Stock". Seed version 11 gives the fictional demo listing "PVC elbow 25 mm" an eight-day-old check.
+
+**Test sequence.** Wrote the shared tests first and confirmed they failed to compile against the missing types. Ran the commands above from `Native/` with `ea4281b` as the diff base.
+
+| Check | Result |
+| --- | --- |
+| Shared Swift | Passed. Covered multi-line cart quantities, a declined and a repeated payment, completion without a second deduction, refund and cancellation restores, an Ask offer through Nearby and chat, cash reservation and receipt, a short line blocking cash receipt without mutation, services, one restock notice per depletion, reservation-only hiding, restock and depletion again, the day-7 boundary, confirmation, relaunch, repeat intervals, notifications switched off and cross-account isolation. Existing suites also passed. |
+| Android Swift bridge | Passed. The demo reminder opens the editor, Back returns to Notifications, "Still in stock" appears once and disappears after confirming, and a stock notification ID opens the editor. |
+| iPhone 17 Pro simulator | The Xcode result bundle confirmed 18 passed, 0 failed, 0 skipped, including the new stock reminder test. |
+| Android API 34 | All four instrumentation modes passed on `emulator-5554` (full, navbar, profiles and blockers). The full suite opened the demo stock reminder, reached the listing editor, returned to Notifications and confirmed the reminder once. Heavy host load froze the emulator's launcher and then System UI, whose hidden dialogs took the Back keys. A reboot left core services missing, so the emulator was cold-booted without snapshots before the passing runs. Two runs timed out at the manual sign-in and passed when repeated. |
+| Android lint | 0 errors and the 2 existing manifest warnings. |
+| Swift lint | Zero four-space findings across 516 added lines in 15 Swift files, after formatting only the added ranges with `swift-format format --lines`. Repository totals are recorded as the Feature 3 baseline above. |
+
+**Limitations.** Single-device mock data. Off-app sales stay unknown until the seller confirms. Reminders while the app is closed need server scheduling. Concurrent stock changes across devices are not covered.

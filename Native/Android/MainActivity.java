@@ -514,7 +514,7 @@ public final class MainActivity extends Activity {
             android.app.PendingIntent open=android.app.PendingIntent.getActivity(this,id.hashCode(),target,
                 android.app.PendingIntent.FLAG_UPDATE_CURRENT|android.app.PendingIntent.FLAG_IMMUTABLE);
             android.app.Notification notification=new android.app.Notification.Builder(this,"orders")
-                .setSmallIcon(android.R.drawable.stat_notify_more).setContentTitle("Hafi · Order update")
+                .setSmallIcon(android.R.drawable.stat_notify_more).setContentTitle(notice.has("kind")?"Hafi · Stock":"Hafi · Order update")
                 .setContentText(notice.optString("message")).setContentIntent(open).setAutoCancel(true).build();
             manager.notify((int)System.currentTimeMillis()+n,notification);
         }

@@ -140,6 +140,34 @@ final class NavigationTests: XCTestCase {
         XCTAssertFalse(reset.exists)
     }
 
+    @MainActor func testStockReminder() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-HafiUITest", "-HafiSeedTest"]
+        app.launch()
+        let tabs = app.tabBars.firstMatch.buttons
+        XCTAssertTrue(tabs["More"].waitForExistence(timeout: 10))
+        tabs["More"].tap()
+        let alerts = app.buttons["Notifications"].firstMatch
+        reach(alerts, in: app)
+        alerts.tap()
+        // The seeded demo listing has not been checked for over a week.
+        let notice = app.buttons["noticeStock"].firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 6))
+        XCTAssertTrue(notice.label.contains("PVC elbow 25 mm"))
+        reach(notice, in: app)
+        notice.tap()
+        let name = app.textFields["listingName"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertEqual(name.value as? String, "PVC elbow 25 mm")
+        app.buttons["Cancel"].firstMatch.tap()
+        let confirm = app.buttons["confirmStock"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 4))
+        reach(confirm, in: app)
+        confirm.tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["noticeStock"].firstMatch.exists)
+    }
+
     @MainActor func testLargeTextAccess() {
         let app=XCUIApplication()
         app.launchArguments=["-HafiUITest","-HafiSeedTest","-UIPreferredContentSizeCategoryName","UICTContentSizeCategoryAccessibilityXL"]

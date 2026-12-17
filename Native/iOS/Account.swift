@@ -27,12 +27,18 @@ struct AccountRoot: View {
     }
     @ObservedObject private var alerts=DeviceAlerts.shared
     @State private var openedOrder:OrderRoute?
+    @State private var openedListing: Listing?
     @State private var missingOrder=false
     private func openAlert(){
         guard signedIn,market.me.active,!splash,let id=alerts.pending else{return}
         alerts.pending=nil
-        if let order=market.notifiedOrder(id){openedOrder=OrderRoute(market,order)}
-        else {missingOrder=true}
+        if let order = market.notifiedOrder(id) {
+            openedOrder = OrderRoute(market, order)
+        } else if let item = market.notifiedListing(id) {
+            openedListing = item
+        } else {
+            missingOrder = true
+        }
     }
     @State private var pendingLink:String?
     @State private var verifying=false
@@ -79,6 +85,7 @@ struct AccountRoot: View {
         .onChange(of:splash){_,_ in checkLink();openAlert()}
         .onChange(of:alerts.pending){_,_ in openAlert()}
         .sheet(item:$openedOrder){route in OrderSheet(market:$market,flow:route.flow)}
+            .sheet(item: $openedListing) { OwnerListingEditor(market: $market, listing: $0) }
         .alert("Order unavailable for this account",isPresented:$missingOrder){Button("OK",role:.cancel){}}
         .sheet(isPresented:$verifying){
             NavigationStack{

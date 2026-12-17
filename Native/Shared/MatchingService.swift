@@ -88,7 +88,7 @@ enum MatchingService {
             !ChatService.blocked(m, seller), quantity > 0,
             branch == WalletService.primary || m.members[seller].branches?.contains(where: { $0.id == branch }) == true
         else { return false }
-        return item.service || item.remaining - m.reserved(item.id, seller: seller) >= quantity
+        return item.service || m.unreserved(item, seller: seller) >= quantity
     }
 
     private static func relevant(_ item: Listing, shop: ShopDetails, draft: AskDraft, browsing: Bool) -> Bool {

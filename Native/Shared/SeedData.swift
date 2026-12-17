@@ -206,6 +206,7 @@ extension Market {
             installWalletSamples(now)
             installProfiles()
             installDemoPins()
+            installStockCheck(now)
         }
         guard seedVersion==5, members.first?.identity==Self.email else{return}
         let ids=[0]+members.indices.filter{members[$0].identity.isEmpty}
@@ -389,6 +390,16 @@ extension Market {
             members[i].shops?[WalletService.primary]?["pin"] = pin
         }
         seedVersion = 10
+    }
+
+    // One fictional demo listing whose stock has not been checked for over a week.
+    private mutating func installStockCheck(_ now: Double) {
+        guard seedVersion == 10 else { return }
+        defer { seedVersion = 11 }
+        guard members.first?.identity == Self.email,
+            let j = members[0].profile.listings.firstIndex(where: { $0.name == "PVC elbow 25 mm" && !$0.service })
+        else { return }
+        members[0].profile.listings[j].stockChecked = now - OrderConfig.staleStock - 3600
     }
 
     private mutating func installProfiles(){

@@ -299,7 +299,16 @@ public class AccessRunner extends Instrumentation {
             for(String k:new String[]{"alerts","settings","historyBills","reports","favorites","chats"}){
                 go(k,k);
                 if(k.equals("reports"))for(int p=0;p<5;p++){act("period",p);check(k);}
-                if(k.equals("alerts"))go("refresh","alerts");
+                if(k.equals("alerts")){
+                    go("refresh","alerts");
+                    // The seeded demo listing asks for a stock check. It opens the editor and is confirmed once.
+                    open("noticeStock","PVC elbow 25 mm","editor");back("alerts");
+                    act("confirmStock",find("confirmStock",""));check("alerts");
+                    JSONArray after=a.view.optJSONArray("blocks");
+                    for(int n=0;n<after.length();n++)
+                        if("confirmStock".equals(after.optJSONObject(n).optString("action")))throw new AssertionError("stock reminder still open");
+                    find("noticeStock","PVC elbow 25 mm");
+                }
                 if(k.equals("chats")){go("openRoom","chat");back("chats");}
                 back("more");
             }
