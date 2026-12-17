@@ -208,7 +208,7 @@ struct OrderFlow:Codable {
                             let line=BillLine(item,quantity:entry.count)
                             total+=line.total
                             b.append(Block("quantity",item.name,String(entry.count),"o.adjust",[],i))
-                            note(money(line.total)+" · \(item.remaining) in stock")
+                            note(money(line.total) + " · \(m.unreserved(item,seller:seller)) available")
                         }else {note("Listing unavailable")}
                         button("Remove","remove",i)
                     }
@@ -331,6 +331,9 @@ struct OrderFlow:Codable {
             }
             if buyer && o.handedOver {button(o.service ? "Confirm job done":"Confirm received","confirm",0,true)}
             if buyer && o.stage == .completed,let r=m.purchases.first(where:{$0.id==o.id}),m.eligible(r) {button(r.review==nil ? "Rate":"Edit rating","rate",0,true)}
+            if buyer, let r = m.purchases.first(where: { $0.id == o.id }), let status = m.ratingStatus(r) {
+                note(status)
+            }
             if buyer || seller {
                 button("Chat","chat");invoice(o)
                 if !o.reason.isEmpty {card("Buyer’s reason",o.reason)}

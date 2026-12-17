@@ -26,8 +26,12 @@ private struct Screen: Codable {
     var draft=[String:String]()
     var phone="",token="",error=""
     var listing=Listing()
+    // Unsaved suggestions from the seller's offer. Saving them needs one explicit confirmation.
+    var offer = ListingDraft()
+    var reviewing = false
     var rateEdit:RateDraft?,pricingID:String?
     var priceFilter=RateFilter()
+    var shopArea: String?
     var thread="",chatOrigin="core",chatQuery="",jobID="",slot=0
     var filters=NearbyFilters()
     var requestTabs:Block {Block("choice","","","requestTabs",["My Asks","Nearby Asks"],page=="nearby" ? 1:0)}
@@ -76,13 +80,18 @@ private struct Screen: Codable {
     var invoice:Record? {market.purchases.indices.contains(selected) ? market.purchases[selected]:nil}
     mutating func handleAsk(_ key:String,_ index:Int,_ inputs:[String:String])->Bool {
         var d=core.draft
-        let wasReviewed=d.reviewed
         if let text=inputs["askText"]{d.text=text}
         if let answer=inputs["answer"]{d.answer=answer}
         if let address=inputs["address"],address != d.address{d.address=address;d.edit("Location")}
         if let qty=inputs["qty"],qty != d.quantity{d.quantity=qty;d.edit("Quantity")}
-        if let value=inputs["low"]{d.low=value}
-        if let value=inputs["high"]{d.high=value}
+        if let value = inputs["low"], value != d.low {
+            d.low = value
+            d.edit("Minimum budget")
+        }
+        if let value = inputs["high"], value != d.high {
+            d.high = value
+            d.edit("Maximum budget")
+        }
         switch key {
         case "dictated":d.text=[d.text,inputs["result"] ?? ""].filter{!$0.isEmpty}.joined(separator:" ")
         case "located":d.address=inputs["result"] ?? "";d.edit("Location")
@@ -91,21 +100,88 @@ private struct Screen: Codable {
         case "voiceLanguage":d.language=index
         case "category":d.category=AIService.categories[index];d.edit("Category")
         case "urgency":d.urgency=index;d.edit("Urgency")
-        case "target":d.target=d.target==index ? nil:index
         default:break
         }
-        AIService.suggest(&d)
-        core.draft=d;core.warning=""
-        if key=="submit" {
-            if wasReviewed != d.fingerprint && d.problem==nil {core.warning="Review the suggestions and tap Send Ask again."}
-            else {market.submit(d)}
+        core.warning = ""
+        if key == "submit" {
+            market.submit(d)
+        } else {
+            if !d.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !d.photos.isEmpty
+                || !d.reviewed.isEmpty
+            {
+                AIService.suggest(&d)
+            }
+            core.draft = d
         }
-        return ["review","dictated","located","attached","removePhoto","voiceLanguage","category","urgency","target","submit"].contains(key)
+        if key.hasPrefix("matchChat.") {
+            let id = String(key.dropFirst("matchChat.".count))
+            if let room = ChatService.enquire(&market, id: id) {
+                thread = room
+                chatOrigin = "core"
+                page = "chat"
+                draft = [:]
+            } else {
+                core.warning = "Listing unavailable. Try another seller."
+            }
+            return true
+        }
+        if key.hasPrefix("pastSeller.") {
+            let id = String(key.dropFirst("pastSeller.".count))
+            openPastSeller(ChatService.askPastSeller(&market, id: id, draft: core.draft), core.draft, origin: "core")
+            if page != "chat" { core.warning = "This seller is no longer available. Review your Ask." }
+            return true
+        }
+        return [
+            "interpret", "dictated", "located", "attached", "removePhoto", "voiceLanguage", "category", "urgency",
+            "submit",
+        ].contains(key)
+    }
+    // The buyer consented by tapping. The prompt waits in the message field until they send it.
+    mutating func openPastSeller(_ room: String?, _ request: AskDraft, origin: String) {
+        guard let room else { return }
+        thread = room
+        chatOrigin = origin
+        page = "chat"
+        let empty = ChatService.room(market, room)?.messages.isEmpty ?? true
+        draft = empty ? ["message": ChatService.pastSellerPrompt(request)] : [:]
+    }
+    func pastSellerBlocks(_ outcome: SearchOutcome, action: String, empty: String) -> [Block] {
+        switch outcome {
+        case .found, .unresolved: return []
+        case .noOpenings:
+            return [Block("note", "No open times nearby for this service. Try a later time or another area.")]
+        case .nothingFound(let sellers):
+            var b = [Block("card", "Nothing found right now", sellers.isEmpty ? empty : "")]
+            for past in sellers {
+                let detail =
+                    market.reputation(past.seller) + " · " + past.distanceLabel
+                    + "\nThis seller sold it before. Would you like to ask if they have more?"
+                b.append(Block("card", past.shop, detail))
+                b.append(Block("link", "Ask if they have more", "", action + past.id))
+            }
+            return b
+        }
     }
     func attachment(_ inputs:[String:String])->Attachment? {
         guard let file=inputs["result"],!file.contains("/") else{return nil}
-        let hint=AIService.imageHint(inputs["nameHint"] ?? "",red:Int(inputs["red"] ?? "") ?? 0,green:Int(inputs["green"] ?? "") ?? 0,blue:Int(inputs["blue"] ?? "") ?? 0)
-        return Attachment(file:file,hint:hint)
+        return AIService.photo(
+            file: file, name: inputs["nameHint"] ?? "", red: Int(inputs["red"] ?? "") ?? 0,
+            green: Int(inputs["green"] ?? "") ?? 0, blue: Int(inputs["blue"] ?? "") ?? 0)
+    }
+    // Reads the editor fields so corrections count, then fills only what the seller hasn't set.
+    mutating func prefillListing() {
+        func text(_ name: String) -> String { (draft[name] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        listing.name = text("name")
+        listing.unit = text("unit")
+        var price = text("price")
+        var stock = text("stock")
+        offer.text = text("listingOffer")
+        AIService.prefill(&offer, listing: &listing, price: &price, stock: &stock)
+        draft["name"] = listing.name
+        draft["unit"] = listing.unit ?? ""
+        draft["price"] = price
+        draft["stock"] = stock
+        reviewing = false
     }
     var askBlocks:[Block] {
         let d=core.draft
@@ -114,23 +190,34 @@ private struct Screen: Codable {
         b.append(Block("field","Your Ask",d.text,"askText"))
         b.append(Block("tools",AIService.languages[d.language],"","",AIService.languages,d.language))
         if !d.photos.isEmpty {b.append(Block("photos","","","removePhoto",d.photos.map{$0.file}))}
-        if !d.question.isEmpty || !d.answer.isEmpty {b.append(Block("field",d.question.isEmpty ? "Extra detail":d.question,d.answer,"answer"))}
-        b.append(Block("link","✦  Suggest details","", "review"))
+        let question = d.needsArea == true ? "" : d.question
+        if !question.isEmpty || !d.answer.isEmpty {
+            b.append(Block("field", question.isEmpty ? "Extra detail" : question, d.answer, "answer"))
+        }
         b.append(Block("period",d.label("Category"),d.category,"category",AIService.categories,AIService.categories.firstIndex(of:d.category) ?? 0))
-        b.append(Block("field",d.label("Location"),d.address,"address",[core.zones[core.area]]))
+        b.append(
+            Block(
+                "field", d.needsArea == true ? d.question : d.label("Location"), d.address, "address", ["neighbourhood"]
+            ))
         b.append(Block("link","Use current location","","locate"))
         b.append(Block("choice",d.label("Urgency"),"","urgency",core.times,d.urgency))
         b.append(Block("field",d.label("Quantity"),d.quantity,"qty"))
-        b.append(Block("field","Minimum budget · BIF",d.low,"low"))
-        b.append(Block("field","Maximum budget · BIF",d.high,"high"))
-        let matches=market.matches(d)
+        b.append(Block("field", d.label("Minimum budget") + " · BIF", d.low, "low"))
+        b.append(Block("field", d.label("Maximum budget") + " · BIF", d.high, "high"))
+        // Only a finished analysis of the current draft can report a stock miss.
+        let outcome = d.reviewed == d.fingerprint ? market.askOutcome(d) : .unresolved
+        b += pastSellerBlocks(
+            outcome, action: "pastSeller.",
+            empty: "No nearby seller has sold this before. Edit your Ask or try another area.")
+        let matches: [Match] = if case .found(let list) = outcome { list } else { [] }
         if !matches.isEmpty {
-            b.append(Block("note","AI suggested · Select one or ask all matched providers"))
+            b.append(Block("note", "AI suggested · Tap a listing to chat, or send your Ask to nearby sellers."))
             for match in matches {
-                let q=match.quote
-                guard let seller=q.seller else{continue}
-                let detail=core.money(q.total)+" · "+market.reputation(seller)+"\n"+(q.reason ?? "")
-                b.append(Block(match.days==7 ? "card":"row",(d.target==seller ? "✓ ":"")+q.shop,detail,"target",[],seller))
+                let q = match.quote
+                let detail =
+                    q.shop + " · " + market.reputation(match.seller) + "\n" + core.money(q.total)
+                    + " · " + match.distanceLabel + "\n" + (q.reason ?? "")
+                b.append(Block("row", match.item.name, detail, "matchChat." + match.id, [], 0))
             }
         }
         b.append(Block("button",d.target==nil ? "Send Ask":"Ask selected provider","","submit"))
@@ -166,7 +253,8 @@ private struct Screen: Codable {
         if ["ask","shop","history","more","again","logout"].contains(key){trail=[]}
         let links=[
             "chats","openRoom","chat","problem","chatOrder","askOrder","purchase","pick","acceptOffer",
-            "billRef","historyDocument","verifyLink","noticeOrder","noticeAsk","noticePurchase","chatAsk",
+            "billRef", "historyDocument", "verifyLink", "noticeOrder", "noticeStock", "noticeAsk", "noticePurchase",
+            "chatAsk",
             "o.chat","o.bill","o.credit","o.rate","details","edit","add","reviews","showDocument","invoice",
             "rating","ordersBuyer","ordersSeller","ordersRider","ordersFees","ordersWallet","ordersCart","listBills",
             "shops","shopProfile","phoneNumber","phoneCode","emailEdit","changePassword","resetPhone","resetCode","help","reportIssue","termsPage","privacyPage","deleteWarning","blockers","deleteFinal","shopChat",
@@ -182,6 +270,7 @@ private struct Screen: Codable {
                 if page=="chats",let query=inputs["chatQuery"] {chatQuery=query}
                 if page=="shop" && buyer {
                     shopQuery=inputs["query"] ?? shopQuery
+                    shopArea = inputs["shopArea"] ?? shopArea
                     priceFilter.low=inputs["priceLow"] ?? priceFilter.low
                     priceFilter.high=inputs["priceHigh"] ?? priceFilter.high
                 }
@@ -218,16 +307,47 @@ private struct Screen: Codable {
             if let low=inputs["priceLow"] {priceFilter.low=low}
             if let high=inputs["priceHigh"] {priceFilter.high=high}
             if let q=inputs["query"] {shopQuery=q}
+            shopArea = inputs["shopArea"] ?? shopArea
         }
         if page != "core" {for (k,v) in inputs where !["result","nameHint","red","green","blue","core","secret","otp"].contains(k){draft[k]=v}}
         func text(_ name:String)->String {(draft[name] ?? "").trimmingCharacters(in:.whitespacesAndNewlines)}
+        if page == "shop" && buyer && k.hasPrefix("pastShop.") {
+            let request = market.searchDraft(shopQuery, area: shopArea, filter: priceFilter)
+            let id = String(k.dropFirst("pastShop.".count))
+            let room = ChatService.askPastSeller(
+                &market, id: id, draft: request, browsing: true, filter: priceFilter)
+            openPastSeller(room, request, origin: "shop")
+            if room == nil { error = "This seller is no longer available. Refresh your search." }
+            return
+        }
         if profileAction(k,index,inputs){return}
         if handleDocument(k,index,inputs){return}
         let names=[text("first"),text("middle"),text("last")]
         switch k {
         case "noticeOrder":
-            if let order=market.notifiedOrder(inputs["result"] ?? "") {openFlow(order)}
-            else {page="alerts";error="Order unavailable for this account."}
+            let id = inputs["result"] ?? ""
+            if let order = market.notifiedOrder(id) {
+                openFlow(order)
+            } else if let item = market.notifiedListing(id),
+                let i = market.shop.listings.firstIndex(where: { $0.id == item.id })
+            {
+                perform("edit", i, [:])
+            } else {
+                page = "alerts"
+                error = "Order unavailable for this account."
+            }
+        case "noticeStock":
+            guard market.shop.listings.indices.contains(index) else {
+                page = "alerts"
+                error = "Listing unavailable for this account."
+                return
+            }
+            perform("edit", index, [:])
+        case "confirmStock":
+            guard market.shop.listings.indices.contains(index),
+                OrderService.confirmStock(&market, listing: market.shop.listings[index].id)
+            else { return }
+            feedback = "Stock confirmed · " + market.shop.listings[index].name
         case "noticeAsk":
             guard core.orders.indices.contains(index) else{return}
             core.perform("open",value:index);page="core"
@@ -277,7 +397,13 @@ private struct Screen: Codable {
         case "edit","add":
             listing=k=="add" ? Listing():market.shop.listings[index]
             if k=="add" && market.shop.billing.qualified{listing.rate=ShopService.get(market,market.current).tax}
-            draft=["stock":String(listing.remaining),"unit":listing.unit ?? "","discount":String(listing.discount ?? 0),"name":listing.name,"summary":listing.summary,"description":listing.details,"price":String(listing.price),"rate":listing.percent]
+            draft = [
+                "stock": listing.stockField, "unit": listing.unit ?? "", "discount": String(listing.discount ?? 0),
+                "name": listing.name, "summary": listing.summary, "description": listing.details,
+                "price": String(listing.price), "rate": listing.percent,
+            ]
+            offer = ListingDraft(listing, price: draft["price"] ?? "", stock: draft["stock"] ?? "")
+            reviewing = false
             page="editor"
         case "chat":
             if let id=ChatService.open(&market,index){thread=id;chatOrigin="core";page="chat";draft=[:]}
@@ -332,7 +458,16 @@ private struct Screen: Codable {
             if page=="chat"{if let p=attachment(inputs){_=ChatService.send(&market,thread,photo:p)}}
             else if page=="profile"{market.shop.avatar=attachment(inputs)}
             else if page=="rating"{reviewPhoto=attachment(inputs)}else{listing.photo=attachment(inputs)}
+            if page == "editor" { prefillListing() }
         case "removePhoto":if page=="profile"{market.shop.avatar=nil}else if page=="rating"{reviewPhoto=nil}else{listing.photo=nil}
+            if page == "editor" { prefillListing() }
+        case "dictated" where page == "editor":
+            let spoken = inputs["result"] ?? ""
+            draft["listingOffer"] = [text("listingOffer"), spoken].filter { !$0.isEmpty }.joined(separator: " ")
+            prefillListing()
+        case "prefill": prefillListing()
+        case "voiceLanguage" where page == "editor": core.draft.language = index
+        case "keepEditing": reviewing = false
         case "shopSearch":shopQuery=text("query")
         case "favorites":page=k
         case "heart","bookmark":market.toggleSave(index,favorite:k=="heart")
@@ -382,22 +517,62 @@ private struct Screen: Codable {
                 let d=ShopService.get(market,market.current,shops[index].id)
                 if listing.name.isEmpty{draft["rate"]=d.billing.qualified ? d["rate"]:"0"}
             }
-        case "kind":listing.service=index==0
+        case "kind":
+            listing.service = index == 0
+            reviewing = false
         case "availability":listing.available.toggle()
         case "publish":listing.enabled.toggle()
         case "saveListing":
             listing.name=text("name");listing.summary=text("summary");listing.details=text("description")
             listing.unit=text("unit");listing.discount=text("discount").isEmpty ? 0:Int(text("discount")) ?? -1
+            offer.observe(listing, price: text("price"), stock: text("stock"))
             listing.price=Int(text("price")) ?? -1;listing.rate=Listing.parseRate(text("rate")) ?? -1
+            if let problem = offer.problem {
+                reviewing = false
+                error = problem
+                return
+            }
             if !listing.service {
                 guard let count=Int(text("stock")),(market.reserved(listing.id)...999999999).contains(count) else{error="Check stock and pending orders.";return}
                 listing.stock=count
             }
             listing.syncBasePrice()
-            if market.canSave(listing) {market.save(listing);page="shop";draft=[:]}else{error="Check price, tax and stock. Keep the listing type for open orders."}
+            guard market.canSave(listing) else {
+                reviewing = false
+                error = "Check price, tax and stock. Keep the listing type for open orders."
+                return
+            }
+            // AI suggestions are saved only after the seller confirms the summary.
+            if offer.needsReview && !reviewing {
+                reviewing = true
+                return
+            }
+            market.save(listing)
+            reviewing = false
+            page = "shop"
+            draft = [:]
         case "toggle":market.shop.listings[index].enabled.toggle()
         case "remove":if market.inUse(market.shop.listings[index].id){error="Finish open orders before removing this listing."}else{market.shop.listings.remove(at:index)}
-        case "details":selected=index;pricingID=market.visible[index].1.cheapest(priceFilter)?.id;page=k;month=Days.start(Days.today)
+        case "details":
+            let visible = market.visible
+            guard visible.indices.contains(index) else { return }
+            let (seller, item) = visible[index]
+            if page == "shop" {
+                guard
+                    let current = market.rankedSearch(shopQuery, area: shopArea, filter: priceFilter).first(where: {
+                        $0.seller == seller && $0.item.id == item.id
+                    })
+                else {
+                    error = "Listing unavailable. Refresh your search."
+                    return
+                }
+                pricingID = current.quote.duration?.id
+            } else {
+                pricingID = item.cheapest()?.id
+            }
+            selected = index
+            page = k
+            month = Days.start(Days.today)
         case "purchase":
             let (seller,item)=market.visible[selected]
             guard seller != market.current else{return}
@@ -549,7 +724,21 @@ private struct Screen: Codable {
             toggle("In-app notifications","notifications",market.me.notifications)
             if market.me.notifications {
                 button("Enable device notifications","enablePush",link:true)
-                for n in NotificationService.inbox(market){b.append(Block("row",n.message,n.detail,"noticeOrder",[n.id]))}
+                let notices = NotificationService.inbox(market)
+                var asked = Set<String>()
+                for n in notices where n.kind != nil {
+                    guard let i = market.shop.listings.firstIndex(where: { $0.id == n.listing }) else { continue }
+                    row(n.message, n.detail, "noticeStock", i)
+                    // One confirm action per open reminder, under its newest notice.
+                    if n.kind == .stockCheck, market.stockCheckDue(market.shop.listings[i].id),
+                        asked.insert(market.shop.listings[i].id).inserted
+                    {
+                        button("Still in stock", "confirmStock", i, link: true)
+                    }
+                }
+                for n in notices where n.kind == nil {
+                    b.append(Block("row", n.message, n.detail, "noticeOrder", [n.id]))
+                }
                 if market.purchases.isEmpty && core.orders.isEmpty {note("No activity yet. Start an Ask to see updates here.")}
                 for (i,r) in core.orders.enumerated() where market.me.account.alerts[2] && r.orderOnly != true {row(r.label,"\(r.quotes.count) quotes","noticeAsk",i)}
                 for (i,r) in market.purchases.enumerated() where market.me.account.alerts[3]{row(r.issued ? "Invoice ready":"Purchase",r.item,"noticePurchase",i)}
@@ -575,6 +764,9 @@ private struct Screen: Codable {
                 row("History & invoices","Where you spent · Download PDFs","historyBills")
                 row("Reports","Spending and taxes","reports")
                 b.append(Block("field","Search shops or services",shopQuery,"query"))
+                b.append(
+                    Block(
+                        "field", "Near · Neighbourhood or coordinates", shopArea ?? market.me.account.area, "shopArea"))
                 b.append(Block("period","Pricing type",RateFilter.names[priceFilter.type],"rateFilter",RateFilter.names,priceFilter.type))
                 b.append(Block("field","Minimum · FBu",priceFilter.low,"priceLow"))
                 b.append(Block("field","Maximum · FBu",priceFilter.high,"priceHigh"))
@@ -582,12 +774,20 @@ private struct Screen: Codable {
                 button("Search","shopSearch",link:true)
                 if priceFilter.active {button("Clear filters","resetPrices",link:true)}
                 if !priceFilter.valid {note("Check your budget range.")}
-                let matches=market.search(shopQuery,filter:priceFilter)
-                if matches.isEmpty {note("No matches. Change your search or clear the filters.")}
-                for pair in matches{
-                    guard let i=market.visible.firstIndex(where:{$0.1.id==pair.1.id}) else{continue}
-                    let (seller,item)=pair
-                    row(item.name,ShopService.get(market,seller,item.walletShop ?? WalletService.primary)["name"]+" · "+market.reputation(seller)+" · "+(item.bookable ? item.priceLabel(priceFilter):"Unavailable"),"details",i)
+                let outcome = market.searchOutcome(shopQuery, area: shopArea, filter: priceFilter)
+                let matches: [Match] = if case .found(let list) = outcome { list } else { [] }
+                if case .unresolved = outcome { note("No matches. Try another area or clear the filters.") }
+                b += pastSellerBlocks(
+                    outcome, action: "pastShop.",
+                    empty: "No nearby seller has sold this before. Edit your search or try another area.")
+                let visible = market.visible
+                for match in matches {
+                    guard let index = visible.firstIndex(where: { $0.0 == match.seller && $0.1.id == match.item.id })
+                    else { continue }
+                    let detail =
+                        match.quote.shop + " · " + market.reputation(match.seller) + " · "
+                        + match.distanceLabel + " · " + match.item.priceLabel(priceFilter)
+                    row(match.item.name, detail, "details", index)
                 }
             }else{
                 button("Add listing","add")
@@ -602,6 +802,18 @@ private struct Screen: Codable {
             }
         case "editor":
             hero("Listing","Edit your service or product")
+            field("Describe what you sell", "listingOffer")
+            b.append(
+                Block(
+                    "tools", AIService.languages[core.draft.language], "", "offer", AIService.languages,
+                    core.draft.language))
+            button("Fill listing", "prefill", link: true)
+            if !offer.question.isEmpty { note(offer.question) }
+            if !offer.conflict.isEmpty { note(offer.conflict) }
+            let suggested = ["Name", "Price", "Unit", "Stock", "Type"].filter { offer.suggested.contains($0) }
+            if !suggested.isEmpty {
+                note("AI suggested · " + suggested.joined(separator: ", ").lowercased() + ". Check before saving.")
+            }
             choice("Type","kind",["Service","Goods"],listing.service ? 0:1)
             let shops=WalletService.shops(market)
             if shops.count>1 {
@@ -626,7 +838,13 @@ private struct Screen: Codable {
                 field("Price before tax · BIF","price");field("Unit (e.g. hour, bag)","unit");field("Discount per unit · FBu","discount");field("Taxes · %","rate")
             }
             toggle("Available","availability",listing.available);toggle("Listing enabled","publish",listing.enabled)
-            button("Save listing","saveListing")
+            if reviewing {
+                note("Check before saving · " + offer.summary)
+                button("Confirm and save", "saveListing")
+                button("Keep editing", "keepEditing", link: true)
+            } else {
+                button("Save listing", "saveListing")
+            }
         case "details":
             let (seller,item)=market.visible[selected],provider=ShopService.provider(market,seller,item.walletShop ?? WalletService.primary)
             hero(item.name,provider.name+" · "+provider.area)
@@ -642,7 +860,13 @@ private struct Screen: Codable {
                 }
             }else {card(price(item.total),"Subtotal "+price(item.net)+" · Taxes "+item.percent+"%  "+price(item.tax))}
             calendar(provider,seller)
-            if seller==market.current {note("Your listing · Edit in Shop owner")} else if item.bookable && (item.service ? !provider.days.isEmpty:item.remaining>0) {button(item.service ? "Book a slot":"Add to cart","purchase")}else{note("Unavailable")}
+            if seller == market.current {
+                note("Your listing · Edit in Shop owner")
+            } else if MatchingService.available(market, seller: seller, item: item, quantity: 1) {
+                button(item.service ? "Book a slot" : "Add to cart", "purchase")
+            } else {
+                note("Unavailable")
+            }
         case "historyBills":
             hero("History & invoices","All purchases on this device")
             if market.purchases.isEmpty {note("No purchases yet. Browse the Buyer tab to get started.")}
@@ -653,6 +877,7 @@ private struct Screen: Codable {
                 card(r.item,r.provider+" · "+r.area+" · "+r.outcome)
                 card(price(r.total),r.cancelled==true ? "No charge":"Subtotal "+price(r.amount)+"\nTax "+price(r.tax))
                 if market.eligible(r){button(r.review==nil ? "Rate purchase":"Edit rating","rating")}
+                if let status = market.ratingStatus(r) { note(status) }
                 if market.members.indices.contains(r.seller){button("Shop reviews","reviews",r.seller,link:true)}
                 if r.issued {button("View document","historyDocument")} else {note("No document issued.")}
             }
@@ -685,7 +910,8 @@ private struct Screen: Codable {
             for i in (1...5).reversed(){note("\(i) ★   ·   \(stats.buckets[i-1])")}
             if stats.count==0 {note("No ratings yet. Reviews appear after a completed purchase.")}
             saves(reviewedShop)
-            for (i,r) in market.records.enumerated() where r.seller==reviewedShop {
+            // Only reviews that count toward the stars are listed as verified purchases.
+            for (i, r) in market.records.enumerated() where r.seller == reviewedShop && market.verifiedPurchase(r) {
                 guard let review=r.review else{continue}
                 b.append(portrait(r.buyer))
                 card("Shop \(review.shop) ★ · Service \(review.service) ★","Verified · "+Days.text(review.written)+"\n"+review.text)
@@ -700,6 +926,10 @@ private struct Screen: Codable {
             card("About this shop",ShopService.summary(market,reviewedShop,publicKey).joined(separator:"\n"))
             calendar(provider,reviewedShop)
             for (i,pair) in market.visible.enumerated() where pair.0==reviewedShop && (pair.1.walletShop ?? WalletService.primary)==publicKey {
+                guard
+                    pair.0 == market.current
+                        || MatchingService.available(market, seller: pair.0, item: pair.1, quantity: 1)
+                else { continue }
                 row(pair.1.name,pair.1.summary,"details",i)
             }
         case "reports":
@@ -764,7 +994,7 @@ public func hafi(_ state: UnsafePointer<CChar>, _ action: UnsafePointer<CChar>, 
         ui=prior
         notices=ui.market.orderNotices.count
         if ui.signed {viewer=ui.market.current}
-        OrderService.reconcile(&ui.market)
+        if key != "interpret" { OrderService.reconcile(&ui.market) }
         let input=(try? dec.decode([String:String].self,from:Data(String(cString:field).utf8))) ?? [:]
         if ["saveShop","profileImage","removeImage","removePhoto","attached"].contains(key) && ["profile","shopProfile"].contains(ui.page) {
             let previous=MediaService.files(ui.market)
@@ -772,7 +1002,7 @@ public func hafi(_ state: UnsafePointer<CChar>, _ action: UnsafePointer<CChar>, 
             discard=Array(previous.subtracting(MediaService.files(ui.market)))
         }else{ui.navigate(key,Int(number),input)}
     }
-    discard+=AccountService.purge(&ui.market)
+    if key != "interpret" { discard += AccountService.purge(&ui.market) }
     if ui.signed || ui.page=="grace" {
         if ui.market.me.erased==true {ui=Screen(market:ui.market)}
         else if !ui.market.me.active {ui=Screen(market:ui.market);ui.page="grace"}

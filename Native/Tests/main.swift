@@ -73,6 +73,129 @@ precondition(m.report(4,today:end).total==0)
 m.shop.toggle(0)
 precondition(!m.shop.open(Days.day(2026,3,9)))
 print("Passed account separation, listing edits, schedule, invoice, tax and date boundaries.")
+do {
+    var m = Market(today: end)
+    m.installOrderSamples(now: Double(end * 86400))
+    m.trades = []
+    m.records = []
+    let key = WalletService.primary
+    let rice = Listing(id: "A", name: "Rice", price: 1000, rate: 1800, service: false)
+    for i in m.members.indices {
+        var item = rice
+        item.id = String(i)
+        m.members[i].profile.listings = i <= 2 ? [item] : []
+        m.members[i].profile.area = "Kinama"
+        m.members[i].profile.sampleCounts = nil
+        m.members[i].shops?[key]?["pin"] = i == 1 ? "0,0.01" : "0,0.02"
+    }
+    var draft = AskDraft(text: "2 bags of rice under 2360 BIF", address: "0,0")
+    AIService.suggest(&draft)
+    func nearby(_ model: Market) -> [Match] { model.matches(draft, today: end) }
+    let ranked = nearby(m)
+    precondition(ranked.map(\.seller) == [1, 2] && ranked[0].score > ranked[1].score)
+    precondition(ranked[0].quote.total == 2360 && abs(ranked[0].quote.km! - 1.112) < 0.002)
+    let browse = m.rankedSearch(draft.text, area: "0,0", today: end)
+    precondition(browse.map(\.id) == ranked.map(\.id) && browse.map(\.score) == ranked.map(\.score))
+    let expected = 40 * (1 - ranked[0].quote.km! / 5) + 35 * 0.7 + 25 + 5
+    precondition(abs(ranked[0].score - expected) < 0.001)
+    precondition(MatchingService.budgetFit(0, low: nil, high: 0) == 1)
+    precondition(MatchingService.budgetFit(1, low: nil, high: 0) == 0)
+    precondition(MatchingService.budgetFit(50, low: 100, high: 120) == 0.5)
+    precondition(MatchingService.budgetFit(120, low: 100, high: 120) == 1)
+    precondition(MatchingService.budgetFit(200, low: 100, high: 120)! < 1)
+    precondition(MatchingService.budgetFit(0, low: nil, high: nil) == nil)
+    var noBudget = draft
+    noBudget.low = ""
+    noBudget.high = ""
+    let neutral = m.matches(noBudget, today: end)
+    precondition(abs(neutral[0].score - ((expected - 25 - 5) * 100 / 75 + 5)) < 0.001)
+    var x = m
+    x.members[1].erased = true
+    x.me.blocked = [2]
+    precondition(nearby(x).isEmpty)
+    x = m
+    x.members[1].shops?[key]?["pin"] = "0,0.045"
+    precondition(nearby(x).map(\.seller) == [2])
+    x.members[1].shops?[key]?["pin"] = "0,0.0449"
+    precondition(nearby(x).count == 2)
+    x.members[1].shops?[key]?["pin"] = "invalid"
+    precondition(nearby(x).map(\.seller) == [2])
+    x = m
+    precondition(OrderService.change(&x, 1, "1", 1))
+    x.members[1].profile.listings[0].stock = 0
+    precondition(nearby(x).map(\.seller) == [2] && x.search("rice").map { $0.0 } == [2])
+    precondition(OrderService.checkout(x, seller: 1) == nil)
+    x.members[1].profile.listings[0].stock = 2
+    var held = Trade(buyer: 3, seller: 1, service: false, products: [BillLine(rice, quantity: 1)], listingIDs: ["1"])
+    held.placed = 1
+    x.trades = [held]
+    precondition(nearby(x).map(\.seller) == [2])
+    x = m
+    x.members[1].blocked = [0]
+    x.members[2].shops?[key]?.status = 1
+    precondition(nearby(x).isEmpty)
+    x = m
+    x.members[1].profile.listings[0].enabled = false
+    x.members[2].profile.listings[0].available = false
+    precondition(nearby(x).isEmpty)
+    x = m
+    x.members[1].profile.area = "Kinama East"
+    let area = x.rankedSearch("rice", area: "Kinama", today: end)
+    precondition(area.count == 1 && area[0].seller == 2 && area[0].quote.km == nil)
+    precondition(area[0].distanceLabel.contains("Approx") && !area[0].distanceLabel.contains("km"))
+    precondition(x.rankedSearch("rice", area: "", today: end).isEmpty)
+    x = m
+    x.members[1].shops?[key]?["pin"] = "0,0.02"
+    x.members[1].profile.sampleCounts = [0, 0, 0, 0, 1]
+    x.members[2].profile.sampleCounts = [0, 0, 0, 40, 160]
+    precondition(nearby(x).first?.seller == 2)
+    x = m
+    for i in 0..<5 {
+        var sale = held
+        sale.id = "sale-\(i)"
+        sale.products.append(BillLine(rice, quantity: 2))
+        sale.listingIDs.append("other")
+        sale.walletShop = i == 0 ? "annex" : nil
+        sale.stage = .completed
+        sale.completed = 1
+        x.trades.append(sale)
+        x.records.append(
+            Record(
+                id: sale.id, buyer: 3, seller: 1, provider: "Test", area: "Kinama", item: "Rice", date: end,
+                amount: 3000, tax: 540, issued: true))
+        precondition(MatchingService.completedSales(x, seller: 1) == i + 1)
+        let score = nearby(x).first { $0.seller == 1 }!.score
+        precondition(abs(score - ranked[0].score + (i == 4 ? 5 : 0)) < 0.001)
+    }
+    x.trades[0].stage = .refunded
+    precondition(MatchingService.completedSales(x, seller: 1) == 4)
+    x = m
+    x.members[1].branches = [WalletService.Shop(id: "other", name: "Branch")]
+    var branch = ShopService.get(x, 1)
+    branch["name"] = "Branch"
+    x.members[1].shops?["other"] = branch
+    var extra = rice
+    extra.walletShop = "other"
+    x.members[1].profile.listings.append(extra)
+    let both = nearby(x)
+    precondition(both.count == 3 && Set(both.map(\.id)).count == 3)
+    x.members[1].profile.listings.reverse()
+    precondition(nearby(x).map(\.id) == both.map(\.id))
+    x.desk.draft = draft
+    let branchID = both.first { $0.item.id == extra.id }!.id
+    let thread = ChatService.enquire(&x, id: branchID)!
+    precondition(ChatService.enquire(&x, id: branchID) == thread)
+    let room = ChatService.room(x, thread)!
+    precondition(room.name == "Branch" && room.quote.listingID == extra.id && room.messages.isEmpty)
+    precondition(
+        room.quote.total == 0 && x.trades.isEmpty && x.desk.orders.filter { $0.targetShop == "other" }.count == 1)
+    x.current = 1
+    precondition(!ChatService.room(x, thread)!.subtitle.contains("0,0"))
+    x.current = 0
+    x.members[1].profile.listings[0].stock = 0
+    precondition(ChatService.enquire(&x, id: branchID) == nil)
+    print("Nearby search, stock, scoring, sales boundary, branch chat, privacy and stale checkout passed.")
+}
 var data=Market(today:end)
 let initial=data
 data.installSeeds(today:end)
@@ -98,7 +221,7 @@ for (text,expected,when) in [("Fix 2 sockets in Kinama today","Electrical",1),("
 var ask=AskDraft(text:"phone")
 AIService.suggest(&ask)
 precondition(!ask.question.isEmpty)
-ask.answer="Lumitel data"
+ask.answer = "Lumitel data Kinama"
 AIService.suggest(&ask)
 precondition(ask.category=="Mobile & data" && ask.question.isEmpty)
 ask=AskDraft(text:"Help",photos:[Attachment(file:"example.jpg",hint:AIService.imageHint("socket",red:1,green:2,blue:3))])
@@ -107,11 +230,16 @@ precondition(ask.category=="Electrical")
 ask=AskDraft(text:"Fix 2 sockets in Kinama today")
 AIService.suggest(&ask)
 precondition(ask.count==2)
+// Exercise two providers in the same neighbourhood, including a next-day opening.
+data.members[2].profile.area = "Kinama"
+data.members[4].profile.sampleCounts = [0, 0, 0, 0, 500]
+ask.edit("Urgency")
+ask.urgency = 3
 let weekend=data.matches(ask,today:Days.day(2026,3,15))
 precondition(weekend.first?.quote.shop.contains("Chantal")==true)
 precondition(weekend.last?.quote.reason?.contains("Off today")==true)
 precondition(weekend.last?.quote.reason?.contains("rated 5/5")==true)
-for (query,flag) in [("transport","cancelled"),("mechanic","rated 2/5")]{
+for (query, flag) in [("transport in Ngagara", "cancelled"), ("mechanic in Kamenge", "rated 2/5")] {
     var d=AskDraft(text:query);AIService.suggest(&d)
     precondition(data.matches(d).contains{$0.quote.reason?.contains(flag)==true})
 }
@@ -129,7 +257,8 @@ precondition(data.desk.orders.isEmpty && data.purchases.isEmpty && data.insight(
 precondition(!data.matches(ask).contains{$0.quote.reason?.contains("rated")==true})
 print("Seed migration, four languages, edits, matching, photo mock, chat, history privacy, reports and cancellations passed.")
 for (text,price) in [("ibiharage",3900),("rice",4600),("saruji",56640),("airtime",1000),("forfait",2000)] {
-    var d=AskDraft(text:text);AIService.suggest(&d)
+    var d = AskDraft(text: text, address: text == "saruji" ? "Kamenge" : "Kinama")
+    AIService.suggest(&d)
     let results=initial.matches(d,today:end)
     precondition(results.count==1 && results.first?.quote.total==price)
 }
@@ -429,11 +558,11 @@ var rentalMarket=Market()
 rentalMarket.installOrderSamples()
 let rentals=rentalMarket.search("equipment rental")
 let (toolShop,tools)=rentals.first!
-let car=rentalMarket.search("Car rental").first{$0.1.name=="Car rental"}!
+let car = rentalMarket.search("Car rental", area: "Rohero").first { $0.1.name == "Car rental" }!
 precondition(car.1.priceLabel()=="From 59 000 FBu / day")
 precondition(rentalMarket.search("equipment",filter:RateFilter(type:2,low:"88000",high:"89000")).count==1)
 precondition(rentalMarket.search("equipment",filter:RateFilter(type:3,low:"88000",high:"89000")).isEmpty)
-precondition(rentalMarket.search("cleaner",filter:RateFilter(type:5)).count==1)
+precondition(rentalMarket.search("cleaner", area: "Ngagara", filter: RateFilter(type: 5)).count == 1)
 var testListing=tools
 testListing.rates?[0].enabled=false
 precondition(testListing.cheapest()?.days==3)
@@ -476,10 +605,95 @@ precondition(rentalMarket.insight(4,sales:false).contains("3 days"))
 precondition(RateUnit.requested("Electrician this week")==nil)
 precondition(RateUnit.requested("Car rental for 3 days this week") == .day)
 precondition(RateUnit.requested("Nettoyage pour une année") == .year)
-var rentalAsk=AskDraft(text:"Car rental for 3 days")
+do {
+    for text in [
+        "2 bags of rice in Kinama today under 15 000 FBu",
+        "Deux sacs de riz à Kinama aujourd’hui, maximum 15 000 BIF",
+        "Nahitaji mifuko miwili ya mchele Kinama leo, bajeti 15000",
+        "Nkeneye imifuko ibiri y’umuceri i Kinama uyu musi, 15000 FBu",
+    ] {
+        var d = AskDraft(text: text)
+        AIService.suggest(&d)
+        precondition(d.itemKey == "rice" && d.category == "Groceries" && d.unit == "bag")
+        precondition(d.count == 2 && d.address == "Kinama" && d.urgency == 1 && d.high == "15000")
+        precondition(d.question.isEmpty)
+    }
+    var d = AskDraft(text: "2 bags of cement, 50 kg each, Kinama, budget 50,000–90,000 BIF")
+    AIService.suggest(&d)
+    precondition(d.low == "50000" && d.high == "90000" && d.count == 2 && d.unit == "bag")
+    d.edit("Maximum budget")
+    d.high = "75000"
+    d.text = "Lumitel data 5 GB for 2000 FBu in Kinama"
+    AIService.suggest(&d)
+    precondition(d.count == 1 && d.high == "75000" && d.low.isEmpty && d.itemKey == "data")
+    var photo = AskDraft(address: "Kinama", photos: [Attachment(file: "one", hint: "Other")])
+    photo.edit("Location")
+    AIService.suggest(&photo)
+    precondition(!photo.question.isEmpty && photo.problem != nil)
+    photo.photos = [Attachment(file: "two", hint: "Electrical", itemKey: "socket")]
+    var shop = Market()
+    shop.submit(photo)
+    precondition(shop.desk.selected?.itemKey == "socket" && shop.desk.selected?.part == "Socket")
+    let rice = AIService.photo(file: "rice", name: "rice.jpg", red: 100, green: 100, blue: 100)
+    var groceries = AskDraft(address: "Kinama", photos: [rice])
+    AIService.suggest(&groceries)
+    precondition(shop.matches(groceries, today: end).map { $0.quote.total } == [4600])
+    groceries.photos.append(AIService.photo(file: "beans", name: "beans.jpg", red: 0, green: 0, blue: 0))
+    AIService.suggest(&groceries)
+    precondition(groceries.problem != nil)
+    shop.submit(AskDraft(text: "Rice -3.3810, 29.3612", address: "-3.3810, 29.3612"))
+    precondition(shop.desk.selected?.part == "Rice" && shop.desk.selected?.area == "-3.38, 29.36")
+    var hire = AskDraft(text: "Car rental for 3 days, up to 180 000 FBu")
+    AIService.suggest(&hire)
+    precondition(hire.count == 3 && hire.unit == "day" && hire.high == "180000")
+    precondition(hire.needsArea == true)
+    let before = shop.desk.orders.count
+    shop.submit(hire)
+    precondition(shop.desk.orders.count == before)
+    hire.edit("Location")
+    hire.address = "Rohero"
+    shop.submit(hire)
+    precondition(shop.desk.selected?.area == "Rohero" && shop.desk.selected?.budgetHigh == 180000)
+    var vague = AskDraft(text: "Help")
+    AIService.suggest(&vague)
+    precondition(vague.question == "What item or service do you need?")
+    vague.answer = "Rice"
+    AIService.suggest(&vague)
+    precondition(vague.question == "Which neighbourhood?" && vague.high.isEmpty)
+    vague.edit("Location")
+    vague.address = "Bwiza"
+    AIService.suggest(&vague)
+    precondition(vague.question.isEmpty && vague.urgency == 3 && vague.count == 1)
+    struct Stub: AIProvider {
+        func understand(_ input: AskInput) -> AskInterpretation {
+            precondition(!input.text.contains("29.3612"))
+            return AskInterpretation(itemKey: "rice", category: "Groceries", location: "Kinama")
+        }
+    }
+    var first = AskDraft(text: "Rice -3.3810, 29.3612")
+    let pending = AskRevision(owner: 0, draft: first)
+    AIService.suggest(&first, provider: Stub())
+    precondition(first.itemKey == "rice" && first.address == "Kinama")
+    precondition(!pending.matches(owner: 1, draft: first))
+    first.text = "mechanic"
+    precondition(!pending.matches(owner: 0, draft: first))
+    precondition(AIService.redacted("Rice -3.3810, 29.3612") == "Rice")
+    print("Ask understanding, privacy, late responses, budget, languages and photos passed.")
+}
+var rentalAsk = AskDraft(text: "Car rental for 3 days in Rohero")
 AIService.suggest(&rentalAsk)
 let offer=rentalMarket.matches(rentalAsk).first!.quote
 precondition(offer.duration?.unit == .day && offer.periods==3 && offer.total==177000)
+do {
+    var calendar = rentalMarket
+    let seller = calendar.matches(rentalAsk, today: end)[0].seller
+    let weekly = RateFilter(type: 3)
+    let results = calendar.rankedSearch("Car rental", area: "Rohero", today: end, filter: weekly)
+    precondition(results.first?.quote.duration?.unit == .week)
+    calendar.members[seller].profile.days = [Days.weekday(end)]
+    precondition(calendar.matches(rentalAsk, today: end).isEmpty)
+    precondition(calendar.rankedSearch("Car rental", area: "Rohero", today: end, filter: weekly).isEmpty)
+}
 rentalMarket.submit(rentalAsk)
 precondition(InvoiceService.accepted(&rentalMarket,order:0,quote:0))
 precondition(rentalMarket.trades[0].units==3 && rentalMarket.trades[0].total==offer.total)
@@ -705,4 +919,688 @@ do {
     precondition(removed.contains(file) && market.documents.first?.customer.name=="Deleted account")
     precondition(market.documents.first?.number==bill.number && market.me.desk.orders.isEmpty)
     print("Required fields, closed shops, shop chat, OTP reset, media cleanup and financial anonymization passed.")
+}
+
+// Feature 3: one stock deduction point, shared reservations, restock and freshness notices.
+do {
+    let start = OrderService.now
+    let interval = OrderConfig.staleStock
+    var m = Market()
+    m.installOrderSamples()
+    let buyer = m.current
+    OrderService.reconcile(&m, now: start)
+    // The seeded demo shop has one listing due for a check. Fictional shops get a date but no reminders.
+    let demoChecks = m.orderNotices.filter { $0.kind == .stockCheck && $0.user == buyer }
+    precondition(demoChecks.count == 1 && m.notifiedListing(demoChecks[0].id)?.name == "PVC elbow 25 mm")
+    precondition(m.members[11].profile.listings.filter { !$0.service }.allSatisfy { $0.stockChecked != nil })
+    precondition(!m.orderNotices.contains { $0.user == 11 && $0.kind != nil })
+
+    precondition(m.register("25700017777", "stock-proof", ["Stock", "", "Seller"]))
+    let seller = m.current
+    publishShop(&m)
+    m.save(
+        Listing(
+            name: "Flour bag", summary: "Flour", details: "One 5 kg bag of maize flour", stock: 6, price: 9000,
+            service: false))
+    m.save(Listing(name: "Clay pot", summary: "Pot", details: "Cooking pot", stock: 4, price: 5000, service: false))
+    m.save(Listing(name: "Delivery help", summary: "Help", details: "Carry goods", price: 3000))
+    func id(_ name: String) -> String { m.members[seller].profile.listings.first { $0.name == name }!.id }
+    let flour = id("Flour bag")
+    let pot = id("Clay pot")
+    let help = id("Delivery help")
+    func item(_ key: String) -> Listing { m.members[seller].profile.listings.first { $0.id == key }! }
+    func checks() -> [OrderNotice] { m.orderNotices.filter { $0.user == seller && $0.kind == .stockCheck } }
+    func restocks() -> [OrderNotice] { m.orderNotices.filter { $0.user == seller && $0.kind == .restock } }
+    precondition(item(flour).stockChecked != nil && item(help).stockChecked == nil)
+
+    // Two quantities on two lines: a declined payment changes nothing, a paid one deducts once.
+    m.current = buyer
+    precondition(OrderService.change(&m, seller, flour, 2) && OrderService.change(&m, seller, pot, 1))
+    let cart = OrderService.checkout(m, seller: seller)!
+    precondition(OrderService.submit(&m, cart, approved: false) != nil && item(flour).remaining == 6)
+    precondition(OrderService.submit(&m, cart, approved: true, now: start) == nil)
+    precondition(item(flour).remaining == 4 && item(pot).remaining == 3 && m.reserved(flour, seller: seller) == 0)
+    precondition(item(flour).stockChecked == start)
+    precondition(OrderService.submit(&m, cart, approved: true, now: start) != nil && item(flour).remaining == 4)
+    m.current = seller
+    for a in ["accept", "advance", "advance", "advance"] { precondition(OrderService.act(&m, cart.id, a, now: start)) }
+    m.current = buyer
+    precondition(
+        OrderService.act(&m, cart.id, "confirm", now: start) && item(flour).remaining == 4 && item(pot).remaining == 3)
+    precondition(OrderService.act(&m, cart.id, "return", reason: "Cracked", now: start))
+    m.current = seller
+    precondition(
+        OrderService.act(&m, cart.id, "approve", now: start) && item(flour).remaining == 6 && item(pot).remaining == 4)
+
+    // An accepted Ask offer for a listed good holds no stock until it is placed and paid.
+    m.current = buyer
+    var ask = AskDraft(text: "Flour bag in Kinama")
+    AIService.suggest(&ask)
+    ask.edit("Quantity")
+    ask.quantity = "3"
+    precondition(m.matches(ask).contains { $0.quote.seller == seller && $0.quote.listingID == flour })
+    m.submit(ask)
+    let askKey = m.desk.selected!.key!
+    m.current = seller
+    let card = ChatService.nearby(m).first { $0.id == askKey }!
+    let thread = ChatService.respond(
+        &m, card, price: 27000, slot: ChatService.slots(m.shop)[0], text: "Three bags ready")!
+    m.current = buyer
+    precondition(ChatService.accept(&m, thread))
+    let negotiated = m.trades.first { $0.ask == askKey }!
+    precondition(negotiated.listingIDs == [flour] && negotiated.products[0].quantity == 3 && !negotiated.service)
+    precondition(negotiated.placed == nil && m.reserved(flour, seller: seller) == 0)
+    precondition(MatchingService.available(m, seller: seller, item: item(flour), quantity: 6))
+    precondition(OrderService.submit(&m, negotiated, approved: true, now: start) == nil && item(flour).remaining == 3)
+
+    // A cash order reserves units until the seller confirms receipt, then deducts them once.
+    precondition(OrderService.change(&m, seller, flour, 2))
+    var cash = OrderService.checkout(m, seller: seller)!
+    cash.payment.method = .cash
+    precondition(OrderService.submit(&m, cash, approved: true, now: start) == nil)
+    precondition(item(flour).remaining == 3 && m.reserved(flour, seller: seller) == 2)
+    precondition(MatchingService.available(m, seller: seller, item: item(flour), quantity: 1))
+    precondition(
+        !MatchingService.available(m, seller: seller, item: item(flour), quantity: 2)
+            && !OrderService.change(&m, seller, flour, 2))
+    m.current = seller
+    var short = m
+    let slot = short.members[seller].profile.listings.firstIndex { $0.id == flour }!
+    short.members[seller].profile.listings[slot].stock = 1
+    precondition(
+        OrderService.act(&short, cash.id, "accept", now: start)
+            && !OrderService.act(&short, cash.id, "cash", now: start))
+    precondition(
+        short.trades.first { $0.id == cash.id }?.bill == nil && short.members[seller].profile.listings[slot].stock == 1)
+    precondition(
+        OrderService.act(&m, cash.id, "accept", now: start) && OrderService.act(&m, cash.id, "cash", now: start))
+    precondition(item(flour).remaining == 1 && m.reserved(flour, seller: seller) == 0 && restocks().isEmpty)
+    precondition(!OrderService.act(&m, cash.id, "cash", now: start) && item(flour).remaining == 1)
+
+    // Cancelling a paid order before acceptance restores its units.
+    m.current = buyer
+    precondition(OrderService.change(&m, seller, pot, 2))
+    let cancelled = OrderService.checkout(m, seller: seller)!
+    precondition(OrderService.submit(&m, cancelled, approved: true, now: start) == nil && item(pot).remaining == 2)
+    precondition(OrderService.act(&m, cancelled.id, "cancel", now: start) && item(pot).remaining == 4)
+
+    // Selling the last unit hides the listing and sends one notice to its owner only.
+    precondition(OrderService.change(&m, seller, flour, 1))
+    let last = OrderService.checkout(m, seller: seller)!
+    precondition(OrderService.submit(&m, last, approved: true, now: start) == nil && item(flour).remaining == 0)
+    precondition(restocks().count == 1 && restocks()[0].listing == flour && restocks()[0].shop == WalletService.primary)
+    precondition(
+        m.notifiedListing(restocks()[0].id) == nil
+            && !NotificationService.inbox(m).contains { $0.kind != nil && $0.user != buyer })
+    precondition(!MatchingService.available(m, seller: seller, item: item(flour), quantity: 1))
+    // A reservation alone hides a listing but is not a restock.
+    precondition(OrderService.change(&m, seller, pot, 4))
+    var hold = OrderService.checkout(m, seller: seller)!
+    hold.payment.method = .cash
+    precondition(OrderService.submit(&m, hold, approved: true, now: start) == nil && item(pot).remaining == 4)
+    precondition(!MatchingService.available(m, seller: seller, item: item(pot), quantity: 1) && restocks().count == 1)
+    precondition(
+        OrderService.act(&m, hold.id, "cancel", now: start)
+            && MatchingService.available(m, seller: seller, item: item(pot), quantity: 1))
+    // Restocking makes it visible again. The next depletion sends a new notice.
+    m.current = seller
+    precondition(m.notifiedListing(restocks()[0].id)?.id == flour)
+    var refill = item(flour)
+    refill.stock = 2
+    m.save(refill)
+    m.current = buyer
+    precondition(
+        MatchingService.available(m, seller: seller, item: item(flour), quantity: 2)
+            && OrderService.change(&m, seller, flour, 2))
+    let again = OrderService.checkout(m, seller: seller)!
+    precondition(
+        OrderService.submit(&m, again, approved: true, now: start) == nil && item(flour).remaining == 0
+            && restocks().count == 2)
+
+    // Services never touch stock.
+    var visit = OrderService.checkout(m, seller: seller, service: help)!
+    visit.address = "Kinama"
+    visit.slot = OrderService.slots(m, seller, now: start).first
+    precondition(OrderService.submit(&m, visit, approved: true, now: start) == nil && item(help).stock == nil)
+
+    // Freshness: no reminder before 7 days, one at day 7, nothing more until the next interval.
+    m.current = seller
+    m.save(Listing(name: "Eggs tray", summary: "Eggs", details: "Thirty eggs", stock: 10, price: 12000, service: false))
+    m.save(
+        Listing(name: "Milk crate", summary: "Milk", details: "Twelve bottles", stock: 0, price: 15000, service: false))
+    let eggs = id("Eggs tray")
+    let milk = id("Milk crate")
+    func eggChecks() -> [OrderNotice] { checks().filter { $0.listing == eggs } }
+    let fresh = item(eggs).stockChecked!
+    OrderService.reconcile(&m, now: fresh + interval - 1)
+    precondition(eggChecks().isEmpty)
+    OrderService.reconcile(&m, now: fresh + interval)
+    precondition(
+        eggChecks().count == 1 && m.stockCheckDue(eggs)
+            && !checks().contains { $0.listing == milk || $0.listing == help })
+    OrderService.reconcile(&m, now: fresh + interval + 3600)
+    precondition(eggChecks().count == 1)
+    // A relaunch reloads the store without repeating the reminder.
+    var reloaded = try JSONDecoder().decode(Market.self, from: JSONEncoder().encode(m))
+    OrderService.reconcile(&reloaded, now: fresh + interval + 7200)
+    precondition(
+        reloaded.orderNotices.filter { $0.user == seller && $0.kind == .stockCheck && $0.listing == eggs }.count == 1)
+    // Only the owner can open or confirm it.
+    m.current = buyer
+    precondition(
+        !OrderService.confirmStock(&m, listing: eggs, now: fresh + interval + 60)
+            && m.notifiedListing(eggChecks()[0].id) == nil)
+    precondition(!NotificationService.inbox(m).contains { $0.user == seller })
+    m.current = seller
+    precondition(m.notifiedListing(eggChecks()[0].id)?.id == eggs)
+    precondition(OrderService.confirmStock(&m, listing: eggs, now: fresh + interval + 60) && !m.stockCheckDue(eggs))
+    OrderService.reconcile(&m, now: fresh + 2 * interval + 59)
+    precondition(eggChecks().count == 1)
+    OrderService.reconcile(&m, now: fresh + 2 * interval + 60)
+    precondition(eggChecks().count == 2)
+    // An unanswered reminder repeats once per interval.
+    OrderService.reconcile(&m, now: fresh + 3 * interval + 59)
+    precondition(eggChecks().count == 2)
+    OrderService.reconcile(&m, now: fresh + 3 * interval + 60)
+    precondition(eggChecks().count == 3 && !checks().contains { $0.listing == milk })
+    // With in-app notifications off, notices are kept but not shown.
+    m.me.notifications = false
+    precondition(NotificationService.inbox(m).isEmpty)
+    m.me.notifications = true
+    precondition(NotificationService.inbox(m).contains { $0.kind == .stockCheck })
+    print(
+        "Stock passed one deduction, cart, Ask and cash reservations, refunds, services, restock and freshness notices."
+    )
+}
+// Feature 4: past sellers when nothing nearby is in stock.
+do {
+    let t0 = Double(end * 86400)
+    var m = Market(today: end)
+    m.installOrderSamples(now: t0)
+    // The demo store has one fictional seller whose mangoes sold out.
+    var mango = AskDraft(text: "mangoes in Kinama")
+    AIService.suggest(&mango)
+    guard case .nothingFound(let seeded) = m.askOutcome(mango, today: end) else { preconditionFailure("seeded") }
+    precondition(
+        seeded.map(\.shop) == ["Odette Niyonzima"] && !m.orderNotices.contains { $0.user == 11 && $0.kind == .restock })
+    m.trades = []
+    m.records = []
+    let key = WalletService.primary
+    let history = 15
+    for i in m.members.indices where i > 0 {
+        m.members[i].profile.listings = []
+        m.members[i].profile.area = "Kinama"
+        m.members[i].shops?[key]?["pin"] = "0,0.01"
+    }
+    func goods(_ id: String, _ name: String, stock: Int, unit: String? = nil) -> Listing {
+        Listing(id: id, name: name, stock: stock, unit: unit, price: 1000, service: false)
+    }
+    m.members[1].profile.listings = [goods("a", "Rice", stock: 2)]
+    m.members[2].profile.listings = [goods("b", "Rice", stock: 0)]
+    m.members[3].profile.listings = [goods("c", "Beans", stock: 5)]
+    m.members[4].profile.listings = [goods("d", "Rice 5 kg", stock: 0)]
+    m.members[5].profile.listings = [goods("e", "Rice", stock: 0, unit: "kg")]
+    for i in 6...14 { m.members[i].profile.listings = [goods("x\(i)", "Rice", stock: 0)] }
+    var draft = AskDraft(text: "rice", address: "0,0")
+    AIService.suggest(&draft)
+    var bags = AskDraft(text: "2 bags of rice", address: "0,0")
+    AIService.suggest(&bags)
+    precondition(bags.unit == "bag")
+    func past(_ d: AskDraft) -> [Int]? {
+        guard case .nothingFound(let list) = m.askOutcome(d, today: end) else { return nil }
+        return list.map(\.seller)
+    }
+    // Live stock is an ordinary result, never a fallback.
+    guard case .found(let live) = m.askOutcome(draft, today: end) else { preconditionFailure("live") }
+    precondition(live.map(\.seller) == [1])
+
+    // A real sale takes the last units and snapshots the item key on completion.
+    precondition(OrderService.change(&m, 1, "a", 2))
+    let order = OrderService.checkout(m, seller: 1)!
+    precondition(OrderService.submit(&m, order, approved: true, now: t0) == nil)
+    m.current = 1
+    precondition(OrderService.act(&m, order.id, "accept", now: t0 + 10))
+    var step = 20.0
+    while m.trades.first(where: { $0.id == order.id })!.stage != .delivered && step < 100 {
+        precondition(OrderService.act(&m, order.id, "advance", now: t0 + step))
+        step += 10
+    }
+    m.current = 0
+    precondition(OrderService.act(&m, order.id, "confirm", now: t0 + 100))
+    let done = m.trades.first { $0.id == order.id }!
+    precondition(done.stage == .completed && done.itemKeys == ["rice"])
+    precondition(m.members[1].profile.listings[0].remaining == 0)
+    precondition(past(draft) == [1])
+
+    func sale(
+        _ id: String, _ seller: Int, _ lines: [Listing], at time: Double, stage: OrderStage = .completed,
+        snapshot: Bool = true
+    ) {
+        var o = Trade(
+            buyer: history, seller: seller, service: false, products: lines.map { BillLine($0, quantity: 1) },
+            listingIDs: lines.map(\.id))
+        o.id = id
+        o.stage = stage
+        o.placed = time - 600
+        o.completed = time
+        if snapshot { o.itemKeys = OrderService.itemKeys(m, o) }
+        m.trades.append(o)
+    }
+    // Most recent seller first, one row per seller and shop.
+    sale("s2", 2, m.members[2].profile.listings, at: t0 + 1000)
+    precondition(past(draft) == [2, 1])
+    sale("s1", 1, m.members[1].profile.listings, at: t0 + 2000)
+    precondition(past(draft) == [1, 2])
+    // The second line of a basket counts. The unrelated first line doesn't.
+    sale("s3", 3, [goods("c", "Beans", stock: 5), goods("old", "Rice", stock: 0)], at: t0 - 500)
+    // The snapshot survives a later rename.
+    sale("s4", 4, m.members[4].profile.listings, at: t0 - 600)
+    m.members[4].profile.listings[0].name = "Maize flour"
+    // A different unit is excluded only when the buyer names a unit.
+    sale("s5", 5, m.members[5].profile.listings, at: t0 - 700)
+    // Excluded sellers and reversals, all newer than the rest.
+    m.me.blocked = [6]
+    sale("s6", 6, m.members[6].profile.listings, at: t0 + 3000)
+    m.members[7].shops?[key]?.status = 1
+    sale("s7", 7, m.members[7].profile.listings, at: t0 + 3000)
+    m.members[8].shops?[key]?["pin"] = "0,0.2"
+    sale("s8", 8, m.members[8].profile.listings, at: t0 + 3000)
+    sale("s9", 9, m.members[9].profile.listings, at: t0 + 3000, stage: .refunded)
+    sale("s10", 10, m.members[10].profile.listings, at: t0 + 3000, stage: .disputed)
+    sale("s11", 11, m.members[11].profile.listings, at: t0 + 3000, stage: .cancelled)
+    m.members[12].erased = true
+    sale("s12", 12, m.members[12].profile.listings, at: t0 + 3000)
+    sale("own", 0, [goods("mine", "Rice", stock: 0)], at: t0 + 3000)
+    // A mirrored record never revives a refunded order.
+    m.records.append(
+        Record(
+            id: "s9", buyer: history, seller: 9, provider: "Test", area: "Kinama", item: "Rice", date: end,
+            amount: 1000, tax: 0, issued: true, listingID: "x9"))
+    // Older data: a record linked to a goods listing counts, an ambiguous unsnapshotted line doesn't.
+    m.records.append(
+        Record(
+            id: "r13", buyer: history, seller: 13, provider: "Test", area: "Kinama", item: "Rice", date: end - 1,
+            amount: 1000, tax: 0, issued: true, billingLines: [BillLine(goods("x13", "Rice", stock: 0))],
+            listingID: "x13"))
+    sale("s14", 14, [goods("x14", "Rice and beans", stock: 0)], at: t0 + 3000, snapshot: false)
+    precondition(past(draft) == [1, 2, 3, 4, 5, 13])
+    precondition(past(bags) == [1, 2, 3, 4])
+    var flour = AskDraft(text: "flour", address: "0,0")
+    AIService.suggest(&flour)
+    precondition(past(flour) == [])
+    var eggs = AskDraft(text: "eggs", address: "0,0")
+    AIService.suggest(&eggs)
+    precondition(past(eggs) == [])
+    // Buyer search uses the same rules.
+    guard case .nothingFound(let searched) = m.searchOutcome("rice", area: "0,0", today: end) else {
+        preconditionFailure("search")
+    }
+    precondition(searched.map(\.seller) == [1, 2, 3, 4, 5, 13])
+
+    // Incomplete input, filters and unavailable service times are not stock misses.
+    var unplaced = AskDraft(text: "rice")
+    AIService.suggest(&unplaced)
+    var vague = AskDraft(text: "please", address: "0,0")
+    AIService.suggest(&vague)
+    for d in [unplaced, vague] {
+        guard case .unresolved = m.askOutcome(d, today: end) else { preconditionFailure("unresolved") }
+    }
+    var budget = RateFilter()
+    budget.high = "500"
+    guard case .unresolved = m.searchOutcome("rice", area: "0,0", today: end, filter: budget) else {
+        preconditionFailure("filter")
+    }
+    let closed = (0..<7).filter { $0 != Days.weekday(end) }
+    m.members[13].profile.days = closed
+    m.members[13].shops?[key]?.days = closed
+    m.members[13].profile.listings.append(
+        Listing(id: "fix", name: "Electrician · Socket repair", summary: "Repair", details: "Repair", price: 9000))
+    var now = AskDraft(text: "electrician now", address: "0,0")
+    AIService.suggest(&now)
+    guard case .noOpenings = m.askOutcome(now, today: end) else { preconditionFailure("slots") }
+    now.urgency = 3
+    guard case .found = m.askOutcome(now, today: end) else { preconditionFailure("flexible") }
+    m.members[13].profile.listings.removeLast()
+
+    // Showing the list creates nothing. Asking opens one empty, private enquiry on consent.
+    let sellers: [PastSeller]
+    if case .nothingFound(let list) = m.askOutcome(draft, today: end) { sellers = list } else { sellers = [] }
+    let requests = m.desk.orders.count
+    let trades = m.trades.count
+    precondition(requests == m.desk.orders.count && Set(sellers.map(\.id)).count == sellers.count)
+    precondition(Mirror(reflecting: sellers[0]).children.map(\.label) == ["seller", "branch", "shop", "km"])
+    let thread = ChatService.askPastSeller(&m, id: sellers[0].id, draft: draft, today: end)!
+    precondition(ChatService.askPastSeller(&m, id: sellers[0].id, draft: draft, today: end) == thread)
+    let room = ChatService.room(m, thread)!
+    precondition(room.messages.isEmpty && room.quote.total == 0 && room.quote.listingID == nil && room.pending)
+    precondition(m.desk.orders.count == requests + 1 && m.desk.orders.last?.orderOnly == true)
+    let prompt = ChatService.pastSellerPrompt(draft)
+    precondition(prompt.contains("rice") && !prompt.contains("0,0") && !prompt.contains("BIF"))
+    // The historical row cannot be bought as stock.
+    m.desk.draft = draft
+    precondition(ChatService.enquire(&m, id: sellers[0].id) == nil && !ChatService.accept(&m, thread))
+    precondition(!OrderService.change(&m, 1, "a", 1) && m.trades.count == trades)
+    m.current = 1
+    precondition(!ChatService.room(m, thread)!.subtitle.contains("0,0") && ChatService.room(m, thread)!.buying == false)
+    m.current = 0
+    // Restocking removes the fallback and its stale rows.
+    m.members[2].profile.listings[0].stock = 4
+    guard case .found(let back) = m.askOutcome(draft, today: end) else { preconditionFailure("restock") }
+    precondition(
+        back.map(\.seller) == [2] && ChatService.askPastSeller(&m, id: sellers[1].id, draft: draft, today: end) == nil)
+    // Older stores decode without snapshots.
+    var plain = try JSONSerialization.jsonObject(with: JSONEncoder().encode(done)) as! [String: Any]
+    plain["itemKeys"] = nil
+    let legacy = try JSONDecoder().decode(Trade.self, from: JSONSerialization.data(withJSONObject: plain))
+    precondition(legacy.itemKeys == nil && legacy.products == done.products)
+    print(
+        "Past sellers passed sold out, newest first, repeats, baskets, renames, units, exclusions, legacy data, consent and privacy."
+    )
+}
+// Feature 5: listing creation from a spoken or typed offer.
+do {
+    let ai = LocalAIProvider()
+    func parse(_ text: String, photo: String? = nil) -> ListingInterpretation {
+        let clue = photo.map {
+            AskInput.PhotoClue(category: AIService.category($0), item: LocalAIProvider.item(in: $0))
+        }
+        return ai.listing(ListingInput(text: text, photo: clue))
+    }
+    let mango = parse("Mangoes, 500 each")
+    precondition(mango.name == "Mangoes" && mango.price == 500 && mango.unit == "piece" && mango.stock == nil)
+    precondition(mango.itemKey == "mango" && mango.category == "Groceries" && mango.service == false)
+    precondition(mango.missing == [.stock])
+    let stocked = parse("Mangoes, 500 each, 40 in stock")
+    precondition(stocked.price == 500 && stocked.stock == 40 && stocked.missing.isEmpty)
+    // Price versus count. A naked number is neither.
+    let counted = parse("I have 40 mangoes at 500 each")
+    precondition(counted.name == "Mangoes" && counted.stock == 40 && counted.price == 500)
+    let swapped = parse("500 mangoes, 40 BIF each")
+    precondition(swapped.stock == 500 && swapped.price == 40)
+    let rice = parse("Rice 2,000 per kg, 50 kg available")
+    precondition(rice.name == "Rice" && rice.price == 2000 && rice.unit == "kg" && rice.stock == 50)
+    let naked = parse("Mangoes 500")
+    precondition(naked.price == nil && naked.stock == nil && naked.missing == [.price, .stock])
+    let french = parse("Mangues 500 FBu la pièce, 30 en stock")
+    precondition(french.price == 500 && french.unit == "piece" && french.stock == 30)
+    let swahili = parse("Maembe 500 kila moja, nina 25")
+    precondition(swahili.itemKey == "mango" && swahili.price == 500 && swahili.stock == 25)
+    // Zero stock is an answer, not a missing value.
+    precondition(parse("Mangoes, 500 each, none left").stock == 0)
+    precondition(parse("Mangoes 500 each, 0 in stock").missing.isEmpty)
+    // The spoken item wins over a photo and raises a check. A photo alone names the item.
+    let conflict = parse("Mangoes, 500 each", photo: "rice.jpg")
+    precondition(conflict.name == "Mangoes" && conflict.itemKey == "mango" && conflict.conflict == "rice")
+    let pictured = parse("", photo: "rice.jpg")
+    precondition(pictured.name == "Rice" && pictured.itemKey == "rice" && pictured.missing == [.price, .stock])
+    let plumber = parse("Plumber, 15000 per hour")
+    precondition(plumber.service == true && plumber.price == 15000 && plumber.unit == "hour")
+    precondition(plumber.missing.isEmpty)
+
+    // The editor draft fills fields, keeps corrections and publishes nothing.
+    var m = Market(today: end)
+    m.installOrderSamples(now: Double(end * 86400))
+    let seller = m.members.firstIndex { $0.profile.name == "Odette Niyonzima" }!
+    m.current = seller
+    let untouched = m
+    var listing = Listing()
+    precondition(listing.stockField == "" && Listing(name: "Rice", stock: nil).stockField == "20")
+    var price = String(listing.price)
+    var stock = listing.stockField
+    var offer = ListingDraft(listing, price: price, stock: stock)
+    precondition(offer.question == "What are you selling?" && !offer.needsReview)
+    // Denied or cancelled dictation leaves the text empty. Nothing is suggested.
+    AIService.prefill(&offer, listing: &listing, price: &price, stock: &stock)
+    precondition(offer.suggested.isEmpty && listing.name.isEmpty && price == "0" && listing.service)
+    offer.text = "Mangoes, 500 each"
+    AIService.prefill(&offer, listing: &listing, price: &price, stock: &stock)
+    precondition(listing.name == "Mangoes" && price == "500" && listing.unit == "piece" && !listing.service)
+    precondition(stock.isEmpty && offer.suggested == ["Name", "Price", "Unit", "Type"])
+    precondition(offer.question == "How many are in stock?" && offer.problem == "How many are in stock?")
+    precondition(listing.itemKey == "mango" && listing.category == "Groceries")
+    // Manual corrections survive another dictation.
+    price = "450"
+    listing.name = "Ripe mangoes"
+    offer.text = "Mangoes, 500 each, 40 in stock"
+    AIService.prefill(&offer, listing: &listing, price: &price, stock: &stock)
+    precondition(listing.name == "Ripe mangoes" && price == "450" && stock == "40")
+    precondition(offer.manual == ["Name", "Price"] && offer.suggested == ["Unit", "Type", "Stock"])
+    precondition(offer.problem == nil && offer.question.isEmpty)
+    // A suggestion the new text no longer supports is cleared, never kept as an invented count.
+    offer.text = "Mangoes 500 each"
+    AIService.prefill(&offer, listing: &listing, price: &price, stock: &stock)
+    precondition(stock.isEmpty && offer.problem == "How many are in stock?")
+    offer.text = "Mangoes 500 each, 40 in stock"
+    AIService.prefill(&offer, listing: &listing, price: &price, stock: &stock)
+    precondition(stock == "40" && offer.needsReview)
+    precondition(offer.summary == "Ripe mangoes · 450 BIF per piece · 40 in stock")
+    // A photo of something else raises a check without replacing the spoken item.
+    listing.photo = AIService.photo(file: "p.jpg", name: "rice.jpg", red: 0, green: 0, blue: 0)
+    AIService.prefill(&offer, listing: &listing, price: &price, stock: &stock)
+    precondition(offer.conflict == "The photo looks like rice. Check the name." && listing.itemKey == "mango")
+    listing.photo = nil
+    AIService.prefill(&offer, listing: &listing, price: &price, stock: &stock)
+    precondition(offer.conflict.isEmpty)
+    // Zero stock is accepted.
+    var zero = Listing()
+    var zeroPrice = "0"
+    var zeroStock = ""
+    var zeroOffer = ListingDraft(zero, price: zeroPrice, stock: zeroStock)
+    zeroOffer.text = "Mangoes, 500 each, 0 in stock"
+    AIService.prefill(&zeroOffer, listing: &zero, price: &zeroPrice, stock: &zeroStock)
+    precondition(zeroStock == "0" && zeroOffer.problem == nil)
+    // An existing listing's values count as the seller's own.
+    var rental = Listing(
+        name: "Office rental", summary: "Room", details: "Room",
+        rates: [ServiceRate(unit: .day, price: 50000, tax: 0)], price: 0)
+    let rates = rental.rates
+    var rentalPrice = "0"
+    var rentalStock = rental.stockField
+    var rentalOffer = ListingDraft(rental, price: rentalPrice, stock: rentalStock)
+    rentalOffer.text = "Mangoes 60000 per day, 5 in stock"
+    AIService.prefill(&rentalOffer, listing: &rental, price: &rentalPrice, stock: &rentalStock)
+    precondition(rental.name == "Office rental" && rental.service && rental.rates == rates && rentalPrice == "0")
+    // Cancelling discards the draft. Nothing reached the store.
+    precondition(m == untouched)
+
+    // Saving needs the seller's own branch. Matching needs an open, complete shop.
+    listing.price = Int(price)!
+    listing.stock = Int(stock)!
+    (listing.summary, listing.details) = AIService.describe(listing, area: "Kinama")
+    var wrong = listing
+    wrong.walletShop = "missing-branch"
+    precondition(!m.canSave(wrong))
+    m.save(wrong)
+    precondition(m == untouched)
+    let key = WalletService.primary
+    m.members[seller].shops?[key]?.status = 1
+    m.save(listing)
+    let saved = m.shop.listings.first { $0.id == listing.id }!
+    precondition(saved.itemKey == "mango" && saved.category == "Groceries" && saved.stockChecked != nil)
+    m.current = 0
+    var ask = AskDraft(text: "mangoes in Kinama")
+    AIService.suggest(&ask)
+    func listed(_ id: String) -> Bool {
+        guard case .found(let results) = m.askOutcome(ask, today: end) else { return false }
+        return results.contains { $0.item.id == id }
+    }
+    precondition(!listed(listing.id))
+    m.members[seller].shops?[key]?.status = 0
+    precondition(listed(listing.id))
+    let holder = m.members[seller].shops?[key]?.holder ?? ""
+    m.members[seller].shops?[key]?.holder = ""
+    precondition(!listed(listing.id))
+    m.members[seller].shops?[key]?.holder = holder
+    precondition(listed(listing.id))
+    // A sold-out listing is saved but never matched. A photo clue matches a vaguely named listing.
+    m.current = seller
+    var empty = listing
+    empty.id = "zero-mangoes"
+    empty.stock = 0
+    m.save(empty)
+    var fruit = listing
+    fruit.id = "fruit"
+    fruit.name = "Fresh fruit"
+    fruit.itemKey = "mango"
+    m.save(fruit)
+    var renamed = listing
+    renamed.id = "renamed"
+    renamed.name = "Rice"
+    m.save(renamed)
+    precondition(m.shop.listings.first { $0.id == "renamed" }?.itemKey == "rice")
+    m.current = 0
+    precondition(!listed("zero-mangoes") && listed("fruit") && !listed("renamed"))
+    // Older stores decode without the new fields.
+    var plain = try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as! [String: Any]
+    plain["itemKey"] = nil
+    plain["category"] = nil
+    let legacy = try JSONDecoder().decode(Listing.self, from: JSONSerialization.data(withJSONObject: plain))
+    precondition(legacy.itemKey == nil && legacy.category == nil && legacy.name == saved.name)
+    print(
+        "Listing creation passed the mango example, stock, price versus count, languages, photos, corrections, review and publication."
+    )
+}
+// Feature 6: verified ratings feed the seller component of ranking.
+do {
+    let t0 = Double(end * 86400)
+    var m = Market(today: end)
+    m.installOrderSamples(now: t0)
+    // Seeded legacy reviews still count exactly as before.
+    for seller in m.members.indices {
+        var legacy = Stars()
+        if let buckets = m.members[seller].profile.sampleCounts { legacy.buckets = buckets }
+        for r in m.records where r.seller == seller && r.cancelled != true && r.buyer != seller {
+            if let value = r.review?.shop { legacy.buckets[value - 1] += 1 }
+        }
+        precondition(m.stars(seller) == legacy)
+    }
+    func fictional(_ name: String) -> Int {
+        m.members.indices.first { m.members[$0].identity.isEmpty && m.members[$0].profile.name == name }!
+    }
+    let first = fictional("Laiterie Amahoro")
+    let second = fictional("Ferme Ubuntu")
+    let members = m.members.count
+    m.installOrderSamples(now: t0 + 60)
+    precondition(m.members.count == members && m.seedVersion == 13)
+    var milk = AskDraft(text: "Fresh milk in Kinama")
+    AIService.suggest(&milk)
+    func ranked() -> [Match] { m.matches(milk, today: end) }
+    func order() -> [Int] { ranked().map(\.seller) }
+    func score(_ seller: Int) -> Double { ranked().first { $0.seller == seller }!.score }
+    // Two unrated sellers tie. The stable ID puts the first one ahead.
+    precondition(order() == [first, second] && score(first) == score(second))
+    precondition(m.stars(first).count == 0 && m.stars(second).count == 0)
+    let prior = MatchingService.reputation(m, seller: second)
+    precondition(prior == Stars().quality)
+    let seeded = m.purchases.first { $0.seller == second }!
+    precondition(m.eligible(seeded, today: end) && seeded.review == nil && m.ratingStatus(seeded) == nil)
+
+    // A completed purchase, a rating and the same search: the score and the order change.
+    let unrated = score(second)
+    precondition(m.rate(seeded.id, shop: 5, service: 5, today: end))
+    precondition(MatchingService.reputation(m, seller: second) > prior && score(second) > unrated)
+    precondition(order() == [second, first] && m.stars(second).count == 1)
+    let counted = "Your rating counts toward this shop’s ranking."
+    precondition(m.ratingStatus(m.purchases.first { $0.id == seeded.id }!) == counted)
+    // An edit replaces the stars. There is still one review and the seller falls behind.
+    precondition(m.rate(seeded.id, shop: 1, service: 2, today: end + 1))
+    precondition(m.stars(second).count == 1 && m.stars(second).buckets[0] == 1)
+    precondition(order() == [first, second] && score(second) < score(first))
+    // The edit window closes seven days after the first rating.
+    precondition(!m.rate(seeded.id, shop: 5, service: 5, today: end + 7))
+    precondition(m.rate(seeded.id, shop: 5, service: 5, today: end + 6) && order() == [second, first])
+    // Only the signed-in buyer of the order can rate it, never the seller or another account.
+    m.current = second
+    precondition(!m.eligible(seeded) && !m.rate(seeded.id, shop: 1, service: 1, today: end))
+    m.current = first
+    precondition(!m.rate(seeded.id, shop: 1, service: 1, today: end))
+    m.current = 0
+    precondition(m.stars(second).buckets[4] == 1)
+
+    // A real checkout from the first seller, used for incomplete orders and reversals.
+    func buy(_ seller: Int, at t: Double, confirm: Bool = true) -> String {
+        let id = m.members[seller].profile.listings[0].id
+        precondition(OrderService.change(&m, seller, id, 1))
+        let cart = OrderService.checkout(m, seller: seller)!
+        precondition(OrderService.submit(&m, cart, approved: true, now: t) == nil)
+        m.current = seller
+        precondition(OrderService.act(&m, cart.id, "accept", now: t + 10))
+        var step = 20.0
+        while m.trades.first(where: { $0.id == cart.id })!.stage != .delivered && step < 100 {
+            precondition(OrderService.act(&m, cart.id, "advance", now: t + step))
+            step += 10
+        }
+        m.current = 0
+        if confirm { precondition(OrderService.act(&m, cart.id, "confirm", now: t + 100)) }
+        return cart.id
+    }
+    // An order that is delivered but not confirmed cannot be rated, even through a mirrored record.
+    let open = buy(first, at: t0, confirm: false)
+    precondition(!m.purchases.contains { $0.id == open } && !m.rate(open, shop: 5, service: 5, today: end))
+    let owner = m.members[first].profile
+    let mirror = Record(
+        id: open, buyer: 0, seller: first, provider: owner.name, area: owner.area, item: "Fresh milk",
+        date: end, amount: 1500, tax: 0, issued: false)
+    m.records.insert(mirror, at: 0)
+    precondition(!m.verifiedPurchase(mirror) && !m.eligible(mirror, today: end))
+    precondition(!m.rate(open, shop: 5, service: 5, today: end))
+    m.records.removeAll { $0.id == open }
+    // A legacy pickup record for a placed trade's Ask is a duplicate of that order.
+    let i = m.trades.firstIndex { $0.id == open }!
+    m.trades[i].ask = "ask-milk"
+    var pickup = mirror
+    pickup.id = "pickup-milk"
+    pickup.askID = "ask-milk"
+    m.records.insert(pickup, at: 0)
+    precondition(!m.verifiedPurchase(pickup) && !m.rate(pickup.id, shop: 5, service: 5, today: end))
+    precondition(OrderService.act(&m, open, "confirm", now: t0 + 200))
+    let completed = m.purchases.first { $0.id == open }!
+    precondition(m.verifiedPurchase(completed) && !m.verifiedPurchase(pickup))
+    precondition(m.rate(open, shop: 4, service: 4, today: end) && m.stars(first).count == 1)
+
+    // An open return pauses the rating. A declined return and a dispute keep it paused.
+    precondition(OrderService.act(&m, seeded.id, "return", reason: "Sour", now: t0 + 300))
+    let returned = m.purchases.first { $0.id == seeded.id }!
+    precondition(!m.verifiedPurchase(returned) && !m.eligible(returned, today: end))
+    precondition(!m.rate(seeded.id, shop: 5, service: 5, today: end) && m.stars(second).count == 0)
+    let paused = "Rating paused while a return or dispute is open."
+    precondition(m.ratingStatus(returned) == paused && returned.review?.shop == 5)
+    precondition(order() == [first, second] && MatchingService.reputation(m, seller: second) == prior)
+    m.current = second
+    precondition(OrderService.act(&m, seeded.id, "refuse", reason: "It was fresh", now: t0 + 310))
+    m.current = 0
+    precondition(OrderService.act(&m, seeded.id, "dispute", reason: "Sour", now: t0 + 320))
+    precondition(m.stars(second).count == 0 && m.ratingStatus(returned) == paused)
+
+    // A refund removes a rating from ranking. The unrated seller stays in the results.
+    let refunded = buy(first, at: t0 + 400)
+    precondition(m.rate(refunded, shop: 5, service: 5, today: end) && m.stars(first).count == 2)
+    let rated = score(first)
+    precondition(OrderService.act(&m, refunded, "return", reason: "Spilled", now: t0 + 500))
+    m.current = first
+    precondition(OrderService.act(&m, refunded, "approve", now: t0 + 510))
+    m.current = 0
+    let reversal = m.purchases.first { $0.id == refunded }!
+    precondition(reversal.cancelled == true && !m.eligible(reversal, today: end))
+    precondition(!m.rate(refunded, shop: 5, service: 5, today: end))
+    precondition(m.ratingStatus(reversal) == "Rating not counted. This order was refunded or cancelled.")
+    precondition(m.stars(first).count == 1 && score(first) < rated)
+    precondition(Set(order()) == [first, second] && m.stars(second).count == 0)
+
+    // Verified legacy purchases keep working. A self-purchase never counts.
+    let milkListing = m.members[first].profile.listings[0]
+    m.log(seller: first, item: milkListing, date: end)
+    let legacy = m.purchases[0]
+    precondition(m.verifiedPurchase(legacy) && m.rate(legacy.id, shop: 3, service: 3, today: end))
+    precondition(m.stars(first).count == 2)
+    m.current = first
+    m.log(seller: first, item: milkListing, date: end)
+    let own = m.records[0]
+    precondition(!m.verifiedPurchase(own) && !m.eligible(own, today: end))
+    m.current = 0
+    let roundTrip = try JSONDecoder().decode(Market.self, from: JSONEncoder().encode(m))
+    precondition(roundTrip == m && roundTrip.stars(first) == m.stars(first))
+    print(
+        "Ratings passed verified purchases, ranking changes, edits, the edit window, other accounts, incomplete orders, returns, disputes, refunds and legacy records."
+    )
 }

@@ -143,14 +143,254 @@ import Foundation
             let data=try JSONSerialization.data(withJSONObject:response["state"]!)
             return try JSONDecoder().decode(Desk.self,from:data)
         }
-        let voice=try desk(step("dictated",0,["result":"Nahitaji fundi wa umeme leo"]))
-        precondition(voice.draft.category=="Electrical" && voice.draft.urgency==1)
+        // Clear the earlier Ask Again text before comparing dictation (append) to typing (replace).
+        try step("interpret", 0, ["askText": "", "answer": ""])
+        let askStart = state
+        for request in [
+            "2 bags of rice in Kinama today under 15000 FBu",
+            "Deux sacs de riz à Kinama aujourd’hui, maximum 15000 BIF",
+            "Nahitaji mifuko miwili ya mchele Kinama leo, bajeti 15000",
+            "Nkeneye imifuko ibiri y’umuceri i Kinama uyu musi, 15000 FBu",
+        ] {
+            let spoken = try desk(step("dictated", 0, ["result": request]))
+            state = askStart
+            let typed = try desk(step("interpret", 0, ["askText": request]))
+            precondition(typed.draft == spoken.draft && typed.draft.high == "15000")
+            state = askStart
+            let single = try desk(step("submit", 0, ["askText": request]))
+            precondition(single.orders.count == typed.orders.count + 1 && single.page == "offers")
+            precondition(single.selected?.budgetHigh == 15000 && single.selected?.unit == "bag")
+            state = askStart
+        }
+        let matchView = try step("interpret", 0, ["askText": "Rice in Kinama"])
+        let matchRow = (matchView["blocks"] as! [[String: Any]]).first {
+            ($0["action"] as? String)?.hasPrefix("matchChat.") == true
+        }!
+        let action = matchRow["action"] as! String
+        let enquiry = try step(action)
+        precondition(enquiry["route"] as? String == "chat")
+        let backToAsk = try desk(step("back"))
+        precondition(backToAsk.page == "ask" && backToAsk.draft.text == "Rice in Kinama")
+        let reopenedEnquiry = try desk(step(action))
+        precondition(reopenedEnquiry.orders.count == backToAsk.orders.count)
+        // Feature 4: sold-out mangoes show the seeded past seller. Consent opens an empty chat
+        // with an editable prompt. Nothing is sent and nothing can be bought.
+        state = askStart
+        func blocks(_ response: [String: Any]) -> [[String: Any]] { response["blocks"] as! [[String: Any]] }
+        let prompt = "This seller sold it before. Would you like to ask if they have more?"
+        let mangoes = blocks(try step("interpret", 0, ["askText": "Mangoes in Kinama"]))
+        precondition(mangoes.contains { $0["title"] as? String == "Nothing found right now" })
+        precondition(
+            mangoes.contains {
+                $0["title"] as? String == "Odette Niyonzima" && ($0["detail"] as? String)?.contains(prompt) == true
+            })
+        precondition(!mangoes.contains { ($0["action"] as? String)?.hasPrefix("matchChat.") == true })
+        let askMore = mangoes.first { ($0["action"] as? String)?.hasPrefix("pastSeller.") == true }!
+        precondition(askMore["title"] as? String == "Ask if they have more")
+        let pastChat = try step(askMore["action"] as! String)
+        precondition(pastChat["route"] as? String == "chat")
+        let pastBlocks = blocks(pastChat)
+        precondition(
+            pastBlocks.first { $0["action"] as? String == "message" }?["detail"] as? String
+                == "Hello, do you have mango available now?")
+        precondition(
+            !pastBlocks.contains { $0["kind"] as? String == "bubble" || $0["action"] as? String == "acceptOffer" }
+                && pastBlocks.contains { $0["title"] as? String == "Awaiting offer" })
+        let backFromPast = try desk(step("back"))
+        precondition(backFromPast.page == "ask" && backFromPast.draft.text == "Mangoes in Kinama")
+        let askedAgain = try desk(step(askMore["action"] as! String))
+        precondition(askedAgain.orders.count == backFromPast.orders.count)
+        // With no history, the buyer is offered to edit the Ask or area instead.
+        state = askStart
+        let eggs = blocks(try step("interpret", 0, ["askText": "Eggs in Kinama"]))
+        precondition(
+            eggs.contains {
+                $0["title"] as? String == "Nothing found right now"
+                    && ($0["detail"] as? String)?.contains("Edit your Ask or try another area") == true
+            } && !eggs.contains { ($0["action"] as? String)?.hasPrefix("pastSeller.") == true })
+        // A missing neighbourhood is a question, not a stock miss.
+        state = askStart
+        let unplaced = blocks(try step("interpret", 0, ["askText": "Mangoes", "address": ""]))
+        precondition(!unplaced.contains { $0["title"] as? String == "Nothing found right now" })
+        // Buyer search shows the same fallback and returns to Shop from the chat.
+        state = askStart
+        try step("shop")
+        try step("role", 1)
+        let searched = blocks(try step("shopSearch", 0, ["query": "mangoes", "shopArea": "Kinama"]))
+        precondition(searched.contains { $0["title"] as? String == "Nothing found right now" })
+        let searchMore = searched.first { ($0["action"] as? String)?.hasPrefix("pastShop.") == true }!
+        let searchChat = try step(searchMore["action"] as! String)
+        precondition(
+            searchChat["route"] as? String == "chat"
+                && blocks(searchChat).first { $0["action"] as? String == "message" }?["detail"] as? String
+                    == "Hello, do you have mango available now?"
+        )
+        let backToShop = try step("back")
+        precondition(backToShop["route"] as? String == "shop")
+        // Feature 5: a seller describes an offer. Fields fill, corrections stay, a missing count is
+        // asked for, and nothing is saved until the seller confirms the summary.
+        state = askStart
+        func field(_ list: [[String: Any]], _ key: String) -> String? {
+            list.first { $0["kind"] as? String == "field" && $0["action"] as? String == key }?["detail"] as? String
+        }
+        func titled(_ list: [[String: Any]], _ title: String) -> Bool {
+            list.contains { $0["title"] as? String == title }
+        }
+        func market(_ response: [String: Any]) throws -> Market {
+            try JSONDecoder().decode(Market.self, from: Data((response["storage"] as! String).utf8))
+        }
+        let shopBefore = try market(try step("shop")).shop.listings
+        let editor = blocks(try step("add"))
+        precondition(field(editor, "listingOffer") == "" && field(editor, "stock") == nil)
+        precondition(
+            editor.contains { $0["kind"] as? String == "tools" && $0["action"] as? String == "offer" }
+                && titled(editor, "What are you selling?"))
+        // Denied or cancelled dictation returns no transcript and changes nothing.
+        let silent = blocks(try step("dictated"))
+        precondition(field(silent, "name") == "" && titled(silent, "What are you selling?"))
+        let french = blocks(try step("voiceLanguage", 1))
+        precondition(french.contains { $0["action"] as? String == "offer" && $0["index"] as? Int == 1 })
+        let filled = blocks(try step("dictated", 0, ["result": "Mangoes, 500 each"]))
+        precondition(field(filled, "listingOffer") == "Mangoes, 500 each" && field(filled, "name") == "Mangoes")
+        precondition(
+            field(filled, "price") == "500" && field(filled, "unit") == "piece" && field(filled, "stock") == "")
+        precondition(
+            titled(filled, "How many are in stock?")
+                && titled(filled, "AI suggested · name, price, unit, type. Check before saving."))
+        let uncounted = blocks(
+            try step("saveListing", 0, ["summary": "Fresh mangoes", "description": "Ripe mangoes from Kinama"]))
+        precondition(
+            uncounted.contains {
+                $0["kind"] as? String == "error" && $0["title"] as? String == "How many are in stock?"
+            })
+        // A typed price is the seller's own and survives the next dictation.
+        let corrected = blocks(try step("dictated", 0, ["result": "40 in stock", "price": "450"]))
+        precondition(field(corrected, "price") == "450" && field(corrected, "stock") == "40")
+        precondition(field(corrected, "listingOffer") == "Mangoes, 500 each 40 in stock")
+        let confirmation = try step("saveListing")
+        let reviewBlocks = blocks(confirmation)
+        precondition(confirmation["route"] as? String == "editor" && !titled(reviewBlocks, "Save listing"))
+        precondition(titled(reviewBlocks, "Check before saving · Mangoes · 450 BIF per piece · 40 in stock"))
+        precondition(
+            reviewBlocks.contains {
+                $0["title"] as? String == "Confirm and save" && $0["action"] as? String == "saveListing"
+            })
+        let unconfirmed = try market(confirmation)
+        precondition(unconfirmed.shop.listings == shopBefore)
+        let editing = blocks(try step("keepEditing"))
+        precondition(titled(editing, "Save listing") && !titled(editing, "Confirm and save"))
+        try step("saveListing")
+        let published = try step("saveListing")
+        precondition(published["route"] as? String == "shop")
+        let mango = try market(published).shop.listings.first { $0.name == "Mangoes" }!
+        precondition(mango.price == 450 && mango.unit == "piece" && mango.stock == 40 && !mango.service)
+        precondition(mango.itemKey == "mango" && mango.category == "Groceries" && mango.summary == "Fresh mangoes")
+        // Back discards the draft.
+        state = askStart
+        try step("shop")
+        try step("add")
+        try step("dictated", 0, ["result": "Rice 2,000 per kg, 10 kg available"])
+        let discarded = try step("back")
+        let afterBack = try market(discarded)
+        precondition(discarded["route"] as? String == "shop" && afterBack.shop.listings == shopBefore)
+        // A photo alone names the item. A spoken item replaces that suggestion and raises a check.
+        try step("add")
+        let pictured = blocks(try step("attached", 0, ["result": "p.jpg", "nameHint": "rice.jpg"]))
+        precondition(field(pictured, "name") == "Rice" && titled(pictured, "What is the price?"))
+        let spoken = blocks(try step("dictated", 0, ["result": "Mangoes, 500 each"]))
+        precondition(field(spoken, "name") == "Mangoes" && titled(spoken, "The photo looks like rice. Check the name."))
+        print(
+            "Android listing creation passed dictation, corrections, missing stock, review, confirmation, cancel and photos."
+        )
+        // Feature 6: rating a completed purchase changes the seller component and the order of the same Ask.
+        state = askStart
+        func shops(_ list: [[String: Any]]) -> [String] {
+            list.compactMap { block in
+                guard (block["action"] as? String)?.hasPrefix("matchChat.") == true,
+                    let detail = block["detail"] as? String
+                else { return nil }
+                return detail.components(separatedBy: " · ").first
+            }
+        }
+        func row(_ list: [[String: Any]], _ shop: String) -> String {
+            list.first {
+                ($0["action"] as? String)?.hasPrefix("matchChat.") == true
+                    && ($0["detail"] as? String)?.hasPrefix(shop + " · ") == true
+            }?["detail"] as? String ?? ""
+        }
+        // The seeded milk purchase belongs to the demo buyer. Use the same per-process demo identity as the store.
+        try step("logout")
+        let milkBuyer = try step("auth", 0, ["login": Market.email, "secret": Market().me.verifier])
+        precondition(milkBuyer["signed"] as! Bool)
+        try step("ask")
+        let unratedMilk = blocks(try step("interpret", 0, ["askText": "Fresh milk in Kinama"]))
+        precondition(shops(unratedMilk) == ["Laiterie Amahoro", "Ferme Ubuntu"])
+        precondition(row(unratedMilk, "Ferme Ubuntu").hasPrefix("Ferme Ubuntu · No ratings"))
+        try step("shop")
+        try step("role", 1)
+        try step("ordersBuyer")
+        let completedOrders = blocks(try step("o.tab", 1))
+        let milkOrder = completedOrders.first {
+            $0["action"] as? String == "o.open" && ($0["title"] as? String)?.contains("Fresh milk") == true
+        }!
+        let milkDetail = blocks(try step("o.open", milkOrder["index"] as! Int))
+        precondition(milkDetail.contains { $0["action"] as? String == "o.rate" && $0["title"] as? String == "Rate" })
+        try step("o.rate")
+        try step("stars", 4)
+        try step("serviceStars", 4)
+        let ratedOrder = try step("saveReview")
+        precondition(ratedOrder["route"] as? String == "orders" && ratedOrder["orderPage"] as? String == "detail")
+        let ratedBlocks = blocks(ratedOrder)
+        precondition(
+            ratedBlocks.contains { $0["action"] as? String == "o.rate" && $0["title"] as? String == "Edit rating" }
+                && titled(ratedBlocks, "Your rating counts toward this shop’s ranking."))
+        let milkStore = try market(ratedOrder)
+        let milkReviews = milkStore.purchases.filter { $0.provider == "Ferme Ubuntu" && $0.review?.shop == 5 }
+        precondition(milkReviews.count == 1)
+        try step("ask")
+        let ratedMilk = blocks(try step("interpret", 0, ["askText": "Fresh milk in Kinama"]))
+        precondition(shops(ratedMilk) == ["Ferme Ubuntu", "Laiterie Amahoro"])
+        precondition(row(ratedMilk, "Ferme Ubuntu").hasPrefix("Ferme Ubuntu · 5.0 ★ · 1 ratings"))
+        // The public list shows the counted review. An open return removes it from the list and the stars.
+        let ferme = milkStore.members.firstIndex { $0.profile.name == "Ferme Ubuntu" }!
+        func reviewCards(_ list: [[String: Any]]) -> Int {
+            list.filter { $0["kind"] as? String == "card" && ($0["title"] as? String)?.hasPrefix("Shop ") == true }
+                .count
+        }
+        let listedReviews = blocks(try step("reviews", ferme))
+        precondition(reviewCards(listedReviews) == 1 && titled(listedReviews, "5 ★   ·   1"))
+        try step("shop")
+        try step("role", 1)
+        try step("ordersBuyer")
+        let milkRow = blocks(try step("o.tab", 1)).first {
+            $0["action"] as? String == "o.open" && ($0["title"] as? String)?.contains("Fresh milk") == true
+        }!
+        try step("o.open", milkRow["index"] as! Int)
+        try step("o.return")
+        let returnedMilk = blocks(try step("o.send", 0, ["reason": "Sour"]))
+        precondition(titled(returnedMilk, "Rating paused while a return or dispute is open."))
+        let hiddenReviews = blocks(try step("reviews", ferme))
+        precondition(
+            reviewCards(hiddenReviews) == 0
+                && titled(hiddenReviews, "No ratings yet. Reviews appear after a completed purchase."))
+        print("Android ratings passed a verified rating that moves the rated seller ahead in the same Ask.")
+        state = askStart
+        let unclear = try desk(step("attached", 0, ["result": "test.jpg"]))
+        precondition(!unclear.draft.question.isEmpty)
+        state = askStart
+        try step("attached", 0, ["result": "test.jpg", "nameHint": "rice.png"])
+        let photoOnly = try desk(step("submit", 0, ["address": "Kinama"]))
+        precondition(photoOnly.selected?.itemKey == "rice" && photoOnly.page == "offers")
+        state = askStart
+        let voice = try desk(step("dictated", 0, ["result": "Nahitaji fundi wa umeme wiki hii"]))
+        precondition(voice.draft.category == "Electrical" && voice.draft.urgency == 2)
         try step("located",0,["result":"Kinama"])
         for i in 0...5 {try step("attached",0,["result":"test\(i).jpg","red":"200","green":"200","blue":"200"])}
-        let photos=try desk(step("review"))
+        let photos = try desk(step("interpret"))
         precondition(photos.draft.photos.count==5)
-        let removed=try desk(step("removePhoto",0,["address":"Home","qty":"3","low":"2000","high":"90000"]))
-        precondition(removed.draft.photos.count==4 && removed.draft.address=="Home")
+        let removed = try desk(
+            step("removePhoto", 0, ["address": "Kinama · Home", "qty": "3", "low": "2000", "high": "90000"]))
+        precondition(removed.draft.photos.count == 4 && removed.draft.address == "Kinama · Home")
         let sent=try desk(step("submit"))
         precondition(sent.selected?.status=="Has responses" && sent.selected?.amount==3 && sent.selected?.photos?.count==4)
         try step("chat",0)
@@ -281,6 +521,47 @@ import Foundation
         let foreign=receipts.orderNotices.first{$0.user != receipts.current}!
         let denied=try step("noticeOrder",0,["result":foreign.id])
         precondition(denied["route"] as? String=="alerts" && receipts.notifiedOrder(foreign.id)==nil)
+        // The demo shop's stale listing appears as a stock reminder that opens its editor and can be confirmed once.
+        let stockRow = (denied["blocks"] as! [[String: Any]]).first { $0["action"] as? String == "noticeStock" }!
+        precondition((stockRow["title"] as! String).contains("PVC elbow 25 mm"))
+        // A sale earlier in this flow moved its stock, which answered that reminder. Age the dates by a week.
+        precondition(!(denied["blocks"] as! [[String: Any]]).contains { $0["action"] as? String == "confirmStock" })
+        var session = try JSONSerialization.jsonObject(with: Data(state.utf8)) as! [String: Any]
+        var agedStore = session["market"] as! [String: Any]
+        var members = agedStore["members"] as! [[String: Any]]
+        var profile = members[0]["profile"] as! [String: Any]
+        var listings = profile["listings"] as! [[String: Any]]
+        let k = listings.firstIndex { $0["name"] as? String == "PVC elbow 25 mm" }!
+        listings[k]["stockChecked"] = OrderService.now - OrderConfig.staleStock - 60
+        listings[k].removeValue(forKey: "stockReminded")
+        profile["listings"] = listings
+        members[0]["profile"] = profile
+        agedStore["members"] = members
+        session["market"] = agedStore
+        state = String(decoding: try JSONSerialization.data(withJSONObject: session), as: UTF8.self)
+        let due = try step("alerts")
+        precondition(
+            (due["blocks"] as! [[String: Any]]).filter { $0["action"] as? String == "confirmStock" }.count == 1)
+        let stockEditor = try step("noticeStock", stockRow["index"] as! Int)
+        precondition(stockEditor["route"] as? String == "editor")
+        let stockAlerts = try step("back")
+        precondition(stockAlerts["route"] as? String == "alerts")
+        let confirmRow = (stockAlerts["blocks"] as! [[String: Any]]).first {
+            $0["action"] as? String == "confirmStock"
+        }!
+        let confirmed = try step("confirmStock", confirmRow["index"] as! Int)
+        let confirmedBlocks = confirmed["blocks"] as! [[String: Any]]
+        precondition(
+            !confirmedBlocks.contains { $0["action"] as? String == "confirmStock" }
+                && confirmedBlocks.contains { $0["action"] as? String == "noticeStock" })
+        let stocked = try JSONDecoder().decode(Market.self, from: Data((confirmed["storage"] as! String).utf8))
+        let elbow = stocked.members[0].profile.listings.first { $0.name == "PVC elbow 25 mm" }!
+        precondition(stocked.current == 0 && !stocked.stockCheckDue(elbow.id))
+        // A device notification for a stock notice opens the same editor.
+        let stockNotice = stocked.orderNotices.first { $0.kind == .stockCheck && $0.user == 0 }!
+        let tapped = try step("noticeOrder", 0, ["result": stockNotice.id])
+        precondition(tapped["route"] as? String == "editor")
+        try step("back")
         try step("shop");try step("role",0)
         let wallet=try step("ordersWallet")
         precondition(wallet["orderPage"] as? String=="wallet")
@@ -323,6 +604,7 @@ import Foundation
         print("Android goods, service, Ask payment, decline and retry, refund, rider and seller passed.")
         print("Android billing passed for seller and buyer, PDF, payments, credits, manual draft and problem chat.")
         print("Android favorites, reviews, nearby filters, seller chat, media actions, offer, moderation and search passed.")
+        print("Android past sellers passed for Ask and search, consent, prefilled chat, no history and missing area.")
         print("Android bridge checks passed for registration, OTP, listing management, purchase and invoice, filters, availability, and returning login.")
     }
 }

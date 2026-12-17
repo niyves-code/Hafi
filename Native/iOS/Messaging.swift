@@ -60,6 +60,8 @@ struct ChatsView:View {
     @Binding var market:Market
     @State private var query=""
     @State var selected:String?
+    // Text placed in one room's empty composer. The buyer decides whether to send it.
+    var prefill: (room: String, text: String)?
     @Environment(\.dismiss) private var dismiss
     var body:some View {
         NavigationStack {
@@ -90,7 +92,9 @@ struct ChatsView:View {
             .overlay{if rooms.isEmpty{ScrollView{Text(query.isEmpty ? "Start a chat from an Ask response or order.":"No matches. Clear your search to see all conversations.").padding()}}}
             .toolbar {ToolbarItem(placement:.confirmationAction){Button("Done"){dismiss()}}}
             .navigationDestination(item:$selected){id in
-                RoomView(market:$market,id:id).toolbar{ToolbarItem(placement:.confirmationAction){Button("Done"){dismiss()}}}
+                    RoomView(market: $market, id: id, prefill: prefill?.room == id ? prefill?.text ?? "" : "").toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                    }
             }
         }
     }
@@ -99,6 +103,7 @@ struct ChatsView:View {
 struct RoomView:View {
     @Binding var market:Market
     let id:String
+    var prefill = ""
     @State private var message=""
     @State private var price=""
     @State private var pictures=[Attachment]()
@@ -130,6 +135,9 @@ struct RoomView:View {
                 } else {Text("Messaging blocked").padding()}
             }
             .onGeometryChange(for:CGFloat.self){$0.size.height} action:{roomHeight=$0}
+            .onAppear {
+                if message.isEmpty && room.messages.isEmpty { message = prefill }
+            }
             .navigationTitle(room.name).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.topBarTrailing){

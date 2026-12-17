@@ -79,6 +79,81 @@ public final class MainActivity extends Activity {
     }
     final java.util.Map<String,EditText> fields=new java.util.LinkedHashMap<>();
     byte[] pendingInvoice;
+    private final java.util.concurrent.ExecutorService askWorker =
+        java.util.concurrent.Executors.newSingleThreadExecutor();
+    private Runnable pendingAsk;
+    private java.util.concurrent.Future<?> activeAsk;
+    private int askRevision;
+
+    private void cancelAsk(){
+        askRevision++;
+        if(pendingAsk!=null)clock.removeCallbacks(pendingAsk);
+        if(activeAsk!=null)activeAsk.cancel(true);
+        pendingAsk=null;
+        activeAsk=null;
+    }
+
+    private void watchAsk(EditText editor,String name){
+        editor.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence text,int start,int count,int after){}
+            public void onTextChanged(CharSequence text,int start,int before,int count){}
+            public void afterTextChanged(android.text.Editable text){
+                cancelAsk();
+                if(!name.equals("askText")&&!name.equals("answer"))return;
+                int version=askRevision;
+                pendingAsk=()->previewAsk(editor,name,version);
+                clock.postDelayed(pendingAsk,280);
+            }
+        });
+    }
+
+    private void previewAsk(EditText editor,String name,int version){
+        if(version!=askRevision || fields.get(name)!=editor)return;
+        String session=saved;
+        JSONObject packet=new JSONObject();
+        try{
+            for(String key:fields.keySet())packet.put(key,fields.get(key).getText().toString());
+        }catch(JSONException invalid){return;}
+        activeAsk=askWorker.submit(()->{
+            byte[] response=update(session.getBytes(UTF_8),"interpret".getBytes(UTF_8),0,packet.toString().getBytes(UTF_8));
+            if(response==null || Thread.currentThread().isInterrupted())return;
+            try{
+                JSONObject preview=new JSONObject(new String(response,UTF_8));
+                clock.post(()->{
+                    if(version!=askRevision || saved!=session || fields.get(name)!=editor ||
+                            isDestroyed() || isFinishing())return;
+                    if(getCurrentFocus() instanceof EditText && getCurrentFocus()!=editor)return;
+                    try{showAskPreview(editor,name,preview);}
+                    catch(JSONException e){notice("Couldn’t suggest details. Edit your Ask to retry.");}
+                });
+            }catch(JSONException invalid){ /* Send always rechecks the latest fields. */ }
+        });
+    }
+
+    // Keep the live input, IME composition and cursor attached. Only the rows below it change.
+    private void showAskPreview(EditText editor,String name,JSONObject preview)throws JSONException{
+        JSONArray blocks=preview.getJSONArray("blocks");
+        int anchor=body.indexOfChild(editor);
+        if(anchor<1 || !"core".equals(preview.optString("route")) ||
+                !"ask".equals(preview.getJSONObject("state").optString("page")))return;
+        for(int i=0;i<blocks.length();i++){
+            JSONObject block=blocks.getJSONObject(i);
+            if(!name.equals(block.optString("action")))continue;
+            view=preview;
+            saved=preview.getString("session");
+            state=preview.getJSONObject("state");
+            marketStore.edit().putString("market1",preview.getString("storage")).apply();
+            String label=block.getString("title");
+            ((TextView)body.getChildAt(anchor-1)).setText(label);
+            editor.setContentDescription(label);
+            body.removeViews(anchor+1,body.getChildCount()-anchor-1);
+            fields.values().removeIf(field->field.getParent()!=body);
+            if(errorView!=null)errorView.setVisibility(View.GONE);
+            for(int j=i+1;j<blocks.length();j++)render(blocks.getJSONObject(j));
+            return;
+        }
+    }
+
     void splash(){
         LinearLayout wrap=row(true);wrap.setGravity(Gravity.CENTER);
         wrap.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff095949,0xff062929}));
@@ -168,12 +243,56 @@ public final class MainActivity extends Activity {
             return;
         }
     }
-    @Override protected void onStop(){finishNote(false);stopPlaying();super.onStop();}
+    @Override protected void onStop(){stopDictation();finishNote(false);stopPlaying();super.onStop();}
     static final int VOICE=51,CAMERA=52,LOCATION=53,IMAGE=54;
     final java.util.Map<String,String> extra=new java.util.HashMap<>();
     android.location.LocationListener fix;
     int language;
     void notice(String text){Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
+    private android.speech.SpeechRecognizer dictation;
+    // Sellers dictate a listing offer in the editor. Buyers dictate an Ask.
+    private String typed(){return view!=null && "editor".equals(view.optString("route"))?"the listing":"your Ask";}
+    private void stopDictation(){
+        if(dictation==null)return;
+        android.speech.SpeechRecognizer current=dictation;
+        dictation=null;
+        current.destroy();
+    }
+
+    // An external recognizer can ignore EXTRA_PREFER_OFFLINE. Require the on-device engine.
+    private void dictate(Intent request){
+        if(android.os.Build.VERSION.SDK_INT<31 ||
+                !android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)){
+            notice("Offline speech is unavailable. Type "+typed()+" instead.");
+            return;
+        }
+        stopDictation();
+        android.speech.SpeechRecognizer engine=android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
+        dictation=engine;
+        engine.setRecognitionListener(new android.speech.RecognitionListener(){
+            public void onReadyForSpeech(Bundle params){if(dictation==engine)notice("Listening…");}
+            public void onBeginningOfSpeech(){}
+            public void onRmsChanged(float rms){}
+            public void onBufferReceived(byte[] data){}
+            public void onEndOfSpeech(){}
+            public void onPartialResults(Bundle results){}
+            public void onEvent(int type,Bundle params){}
+            public void onError(int error){
+                if(dictation!=engine)return;
+                stopDictation();
+                notice("Offline speech unavailable or unclear. Try another language or type "+typed()+".");
+            }
+            public void onResults(Bundle results){
+                if(dictation!=engine)return;
+                stopDictation();
+                java.util.ArrayList<String> matches=results.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
+                if(matches==null || matches.isEmpty()){notice("No speech detected. Please try again.");return;}
+                extra.put("result",matches.get(0));
+                apply("dictated",0);
+            }
+        });
+        engine.startListening(request);
+    }
     void capture(int code){
         String permission=code==VOICE?android.Manifest.permission.RECORD_AUDIO:code==CAMERA?android.Manifest.permission.CAMERA:android.Manifest.permission.ACCESS_COARSE_LOCATION;
         if(code!=IMAGE && checkSelfPermission(permission)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
@@ -184,12 +303,15 @@ public final class MainActivity extends Activity {
             Intent intent;
             if(code==VOICE){
                 intent=new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                intent.putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE,true);
                 intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
                 intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE,new String[]{"en-US","fr-FR","sw-KE","rn-BI"}[language]);
+                dictate(intent);
+                return;
             } else if(code==CAMERA) intent=new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
             else intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,view.optString("route").equals("core"));
             startActivityForResult(intent,code);
-        } catch(Exception e){notice(code==VOICE?"Speech unavailable. Type your Ask instead.":code==LOCATION?"Location unavailable. Enter an address.":"Camera or photo picker unavailable. Choose another source.");}
+        } catch(Exception e){notice(code==VOICE?"Speech unavailable. Type "+typed()+" instead.":code==LOCATION?"Location unavailable. Enter an address.":"Camera or photo picker unavailable. Choose another source.");}
     }
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
         super.onRequestPermissionsResult(code,permissions,results);
@@ -200,7 +322,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if(results.length>0 && results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED){capture(code);return;}
-        notice(code==VOICE?"Microphone denied. Enable it in Settings or type your Ask.":code==CAMERA?"Camera denied. Choose a photo or enable Camera in Settings.":"Location denied. Type an address or enable Location in Settings.");
+        notice(code==VOICE?"Microphone denied. Enable it in Settings or type "+typed()+".":code==CAMERA?"Camera denied. Choose a photo or enable Camera in Settings.":"Location denied. Type an address or enable Location in Settings.");
     }
     void stopLocation(){
         if(fix!=null){
@@ -208,7 +330,12 @@ public final class MainActivity extends Activity {
             fix=null;
         }
     }
-    @Override protected void onDestroy(){stopLocation();super.onDestroy();}
+    @Override protected void onDestroy(){
+        cancelAsk();
+        askWorker.shutdownNow();
+        stopLocation();
+        super.onDestroy();
+    }
     void locate(){
         stopLocation();
         android.location.LocationManager manager=getSystemService(android.location.LocationManager.class);
@@ -218,7 +345,9 @@ public final class MainActivity extends Activity {
             public void onLocationChanged(android.location.Location l){
                 if(fix!=this)return;
                 stopLocation();
-                extra.put("result",String.format(java.util.Locale.US,"%.4f, %.4f",l.getLatitude(),l.getLongitude()));apply("located",0);
+                boolean asking="core".equals(view.optString("route")) && "ask".equals(state.optString("page"));
+                extra.put("result",String.format(java.util.Locale.US,asking?"%.2f, %.2f":"%.4f, %.4f",l.getLatitude(),l.getLongitude()));
+                apply("located",0);
             }
             public void onProviderEnabled(String p){}
             public void onProviderDisabled(String p){}
@@ -261,16 +390,18 @@ public final class MainActivity extends Activity {
             r+=Color.red(pixel);g+=Color.green(pixel);b+=Color.blue(pixel);
         }
         extra.put("red",""+r/144);extra.put("green",""+g/144);extra.put("blue",""+b/144);
+        if(uri!=null && (fields.containsKey("askText")||fields.containsKey("listingOffer"))){
+            String column=android.provider.OpenableColumns.DISPLAY_NAME;
+            try(android.database.Cursor cursor=getContentResolver().query(uri,new String[]{column},null,null,null)){
+                if(cursor!=null && cursor.moveToFirst())extra.put("nameHint",cursor.getString(0));
+            }catch(RuntimeException ignored){ /* Some pickers provide pixels only. */ }
+        }
         extra.put("result",file);apply("attached",0);
     }
     void captureResult(int code,Intent data) {
         if(view==null||!view.optBoolean("signed"))return;
         try{
-            if(code==VOICE){
-                java.util.ArrayList<String> words=data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS);
-                if(words==null||words.isEmpty()){notice("No speech detected. Type your Ask or try again.");return;}
-                extra.put("result",words.get(0));apply("dictated",0);
-            } else if(code==CAMERA)attach(null,(Bitmap)data.getParcelableExtra("data"));
+            if(code==CAMERA)attach(null,(Bitmap)data.getParcelableExtra("data"));
             else if(code==IMAGE){
                 if(data.getClipData()==null)attach(data.getData(),null);
                 else for(int i=0;i<data.getClipData().getItemCount();i++){
@@ -347,7 +478,6 @@ public final class MainActivity extends Activity {
         super.onActivityResult(code,result,info);
         if(code>=VOICE){
             if(result==RESULT_OK && info!=null)captureResult(code,info);
-            else if(code==VOICE)notice("No transcript returned. Try another language or type your Ask.");
             return;
         }
         if(code!=42||result!=RESULT_OK||info==null||pendingInvoice==null)return;
@@ -386,7 +516,7 @@ public final class MainActivity extends Activity {
             android.app.PendingIntent open=android.app.PendingIntent.getActivity(this,id.hashCode(),target,
                 android.app.PendingIntent.FLAG_UPDATE_CURRENT|android.app.PendingIntent.FLAG_IMMUTABLE);
             android.app.Notification notification=new android.app.Notification.Builder(this,"orders")
-                .setSmallIcon(android.R.drawable.stat_notify_more).setContentTitle("Hafi · Order update")
+                .setSmallIcon(android.R.drawable.stat_notify_more).setContentTitle(notice.has("kind")?"Hafi · Stock":"Hafi · Order update")
                 .setContentText(notice.optString("message")).setContentIntent(open).setAutoCancel(true).build();
             manager.notify((int)System.currentTimeMillis()+n,notification);
         }
@@ -437,6 +567,8 @@ public final class MainActivity extends Activity {
         apply(key,i);
     }
     void apply(String key,int i) {
+        cancelAsk();
+        stopDictation();
         stopLocation();
         int offset=scroll==null?0:scroll.getScrollY();
         if(getCurrentFocus()!=null)getSystemService(InputMethodManager.class).hideSoftInputFromWindow(getCurrentFocus().getWindowToken(),0);
@@ -732,7 +864,7 @@ public final class MainActivity extends Activity {
                     lang.setOnClickListener(v->new android.app.AlertDialog.Builder(this).setTitle("Voice language").setSingleChoiceItems(languages,index,(d,n)->{d.dismiss();act("voiceLanguage",n);}).show());
                     weight(line,lang,4);
                 }
-                if(pictureCount()<5){
+                if(!a.equals("offer") && pictureCount()<5){
                     TextView photos=pill(a.equals("listing")?"Photo":"Photos "+pictureCount()+"/5",GREEN,MINT,0,44,13);
                     bind(photos,"image",0);weight(line,photos,4);
                     TextView camera=pill("Camera",GREEN,MINT,0,44,13);bind(camera,"camera",0);weight(line,camera,4);
@@ -757,7 +889,7 @@ public final class MainActivity extends Activity {
             case "field":{
                 add(body,txt(title,14,INK,true),13);
                 EditText box=new EditText(this);box.setTextSize(16);box.setTextColor(INK);box.setBackground(bg(WHITE,14,BORDER));
-                pad(box,14,12);boolean multiline=java.util.Arrays.asList("description","askText","review","message","destination","reason","address","addressLine","terms","summary","rateNote").contains(a)||a.startsWith("reply")||a.startsWith("s.")||a.equals("support");
+                pad(box,14,12);boolean multiline=java.util.Arrays.asList("description","askText","listingOffer","review","message","destination","reason","address","addressLine","terms","summary","rateNote").contains(a)||a.startsWith("reply")||a.startsWith("s.")||a.equals("support");
                 box.setSingleLine(!multiline);box.setText(detail);
                 if(a.equals("askText")){box.setHint("A ride, rice, an electrician…");box.setMinLines(2);}
                 if(a.equals("address"))box.setHint("Address or "+opts.optString(0));
@@ -776,6 +908,7 @@ public final class MainActivity extends Activity {
                         if(v.isFocused())v.requestRectangleOnScreen(new Rect(0,0,v.getWidth(),Math.min(v.getHeight()+dp(64),scroll.getHeight())),false);
                     },280);
                 });
+                if("core".equals(view.optString("route")) && "ask".equals(state.optString("page")))watchAsk(box,a);
                 fields.put(a,box);add(body,box,6);break;
             }
             case "switch":{

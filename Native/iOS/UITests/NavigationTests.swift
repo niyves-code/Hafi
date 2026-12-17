@@ -140,6 +140,159 @@ final class NavigationTests: XCTestCase {
         XCTAssertFalse(reset.exists)
     }
 
+    @MainActor func testStockReminder() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-HafiUITest", "-HafiSeedTest"]
+        app.launch()
+        let tabs = app.tabBars.firstMatch.buttons
+        XCTAssertTrue(tabs["More"].waitForExistence(timeout: 10))
+        tabs["More"].tap()
+        let alerts = app.buttons["Notifications"].firstMatch
+        reach(alerts, in: app)
+        alerts.tap()
+        // The seeded demo listing has not been checked for over a week.
+        let notice = app.buttons["noticeStock"].firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 6))
+        XCTAssertTrue(notice.label.contains("PVC elbow 25 mm"))
+        reach(notice, in: app)
+        notice.tap()
+        let name = app.textFields["listingName"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertEqual(name.value as? String, "PVC elbow 25 mm")
+        app.buttons["Cancel"].firstMatch.tap()
+        let confirm = app.buttons["confirmStock"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 4))
+        reach(confirm, in: app)
+        confirm.tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["noticeStock"].firstMatch.exists)
+    }
+
+    @MainActor func testPastSellers() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-HafiUITest", "-HafiSeedTest"]
+        app.launch()
+        let input = app.descendants(matching: .any)["askText"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
+        // The seeded mangoes sold out. Only a past seller is offered, never stock to buy.
+        input.typeText("Mangoes in Kinama")
+        let heading = app.staticTexts["nothingFound"].firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 6))
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Odette Niyonzima"].firstMatch.exists)
+        XCTAssertTrue(
+            app.staticTexts["This seller sold it before. Would you like to ask if they have more?"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["matchChat"].firstMatch.exists)
+        let ask = app.buttons["pastSellerChat"].firstMatch
+        reach(ask, in: app)
+        ask.tap()
+        // Consent opens an empty chat. The prompt waits in the composer for the buyer to send.
+        let prompt = app.textFields.matching(
+            NSPredicate(format: "value == %@", "Hello, do you have mango available now?")
+        ).firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["No messages yet. Send a message below."].exists)
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(heading.waitForExistence(timeout: 5))
+    }
+
+    // Rating a completed purchase moves that seller ahead of an unrated equal in the same Ask.
+    @MainActor func testRatingRanking() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-HafiUITest", "-HafiSeedTest"]
+        app.launch()
+        let input = app.descendants(matching: .any)["askText"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
+        input.typeText("Fresh milk in Kinama")
+        let top = app.buttons.matching(identifier: "matchChat").firstMatch
+        XCTAssertTrue(top.waitForExistence(timeout: 6))
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(top.label.contains("Laiterie Amahoro"), top.label)
+        let tabs = app.tabBars.firstMatch.buttons
+        tabs["Shop"].tap()
+        app.segmentedControls.buttons["Buyer"].tap()
+        app.buttons["My Orders"].firstMatch.tap()
+        XCTAssertTrue(app.segmentedControls.buttons["Completed"].waitForExistence(timeout: 4))
+        app.segmentedControls.buttons["Completed"].tap()
+        let order = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Fresh milk'")).firstMatch
+        XCTAssertTrue(order.waitForExistence(timeout: 4))
+        reach(order, in: app, sheet: true)
+        order.tap()
+        app.buttons["Rate"].tap()
+        app.buttons["Shop 5 stars"].tap()
+        app.buttons["Service or item 5 stars"].tap()
+        app.buttons["Save rating"].tap()
+        XCTAssertTrue(app.buttons["Edit rating"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["Your rating counts toward this shop’s ranking."].exists)
+        app.buttons["Done"].firstMatch.tap()
+        tabs["Ask"].tap()
+        let rated = NSPredicate(format: "label CONTAINS %@", "Ferme Ubuntu · 5.0 ★ · 1 ratings")
+        XCTAssertTrue(
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: rated, object: top)], timeout: 6) == .completed,
+            top.label)
+    }
+
+    @MainActor func testListingFromOffer() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-HafiUITest", "-HafiSeedTest"]
+        app.launch()
+        let shop = app.tabBars.firstMatch.buttons["Shop"]
+        XCTAssertTrue(shop.waitForExistence(timeout: 8))
+        shop.tap()
+        let add = app.buttons["Add listing"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        add.tap()
+        // The seller types the offer. Name, price, unit and type fill. The count is asked for.
+        let offer = app.descendants(matching: .any)["listingOffer"].firstMatch
+        XCTAssertTrue(offer.waitForExistence(timeout: 5))
+        offer.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
+        offer.typeText("Mangoes, 500 each")
+        XCTAssertEqual(app.textFields["listingName"].firstMatch.value as? String, "Mangoes")
+        XCTAssertEqual(app.staticTexts["listingQuestion"].firstMatch.label, "How many are in stock?")
+        app.buttons["Done"].firstMatch.tap()
+        let generate = app.buttons["Generate with AI"].firstMatch
+        reach(generate, in: app, sheet: true)
+        generate.tap()
+        // The Form loads rows lazily. Reveal each field before reading it.
+        let price = app.textFields["listingPrice"].firstMatch
+        reach(price, in: app, sheet: true)
+        XCTAssertEqual(price.value as? String, "500")
+        let unit = app.textFields["listingUnit"].firstMatch
+        reach(unit, in: app, sheet: true)
+        XCTAssertEqual(unit.value as? String, "piece")
+        // No invented count: saving without one asks for it.
+        app.buttons["Save"].firstMatch.tap()
+        let invalid = app.alerts["Check this listing"]
+        XCTAssertTrue(invalid.waitForExistence(timeout: 4))
+        XCTAssertTrue(invalid.staticTexts["How many are in stock?"].exists)
+        invalid.buttons["OK"].tap()
+        let stock = app.textFields["listingStock"].firstMatch
+        reach(stock, in: app, sheet: true)
+        stock.tap()
+        stock.typeText("40")
+        app.buttons["Done"].firstMatch.tap()
+        // The first Save shows the summary. Only the confirmation saves.
+        app.buttons["Save"].firstMatch.tap()
+        let review = app.alerts["Check AI suggestions"]
+        XCTAssertTrue(review.waitForExistence(timeout: 4))
+        XCTAssertTrue(review.staticTexts["Mangoes · 500 BIF per piece · 40 in stock"].exists)
+        review.buttons["Keep editing"].tap()
+        let editor = app.navigationBars["Listing"]
+        XCTAssertTrue(review.waitForNonExistence(timeout: 4) && editor.exists)
+        app.buttons["Save"].firstMatch.tap()
+        XCTAssertTrue(review.waitForExistence(timeout: 4))
+        review.buttons["Save listing"].tap()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 5))
+        let saved = app.buttons["Manage Mangoes"]
+        reach(saved, in: app)
+        XCTAssertTrue(saved.exists)
+    }
+
     @MainActor func testLargeTextAccess() {
         let app=XCUIApplication()
         app.launchArguments=["-HafiUITest","-HafiSeedTest","-UIPreferredContentSizeCategoryName","UICTContentSizeCategoryAccessibilityXL"]
@@ -215,6 +368,10 @@ final class NavigationTests: XCTestCase {
         }
         func fill(_ element:XCUIElement,_ value:String) throws {
             try tap(element)
+            // A form can still be scrolling for the keyboard. Tap again until the field has focus.
+            for _ in 0..<3 where element.value(forKey: "hasKeyboardFocus") as? Bool != true {
+                element.tap()
+            }
             element.typeText(value)
         }
         try tap(app.segmentedControls.buttons["Sign Up"])
@@ -289,13 +446,28 @@ final class NavigationTests: XCTestCase {
         capture("AskHome")
         input.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:4))
-        input.typeText("Fix 2 sockets in Kinama today")
+        input.typeText("Fix 2 sockets in Kinama under 50 000 FBu")
+        let maximum = app.textFields["askMaximum"]
+        XCTAssertTrue(
+            XCTWaiter.wait(
+                for: [
+                    XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "50000"), object: maximum)
+                ],
+                timeout: 5) == .completed)
         capture("Typed")
         app.buttons["Done"].firstMatch.tap()
         for _ in 0..<3 {
             if app.buttons["Send Ask"].isHittable {break}
             app.swipeUp()
         }
+        let suggestion = app.buttons["matchChat"].firstMatch
+        reach(suggestion, in: app)
+        suggestion.tap()
+        XCTAssertTrue(app.textFields["Message"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["No messages yet. Send a message below."].exists)
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        reach(app.buttons["Send Ask"], in: app)
         capture("Suggestions")
         app.buttons["Send Ask"].tap()
         let chat=app.buttons["Chat"].firstMatch

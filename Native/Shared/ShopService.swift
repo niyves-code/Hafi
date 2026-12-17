@@ -129,7 +129,7 @@ enum ShopService {
         guard seller != m.current,open(m,seller,key),!ChatService.blocked(m,seller) else{return nil}
         for room in ChatService.roomList(m) where room.seller==seller && room.buying && room.pending {
             let ask=m.desk.orders[room.order]
-            if ask.orderOnly==true && ask.targetShop==key {return room.id}
+            if ask.orderOnly == true && ask.targetShop == key && ask.enquiryKey == nil { return room.id }
         }
         let id=UUID().uuidString,d=get(m,seller,key)
         let q=Quote(shop:d["name"],total:0,minutes:0,thread:id,seller:seller)

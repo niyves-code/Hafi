@@ -19,7 +19,7 @@ struct Stars:Equatable {
     var quality:Double {
         typealias C=RankingConfig
         let adjusted=(Double(sum)+C.priorStars*C.priorCount)/(Double(count)+C.priorCount)
-        return adjusted/5*C.rating + Double(count)/(Double(count)+C.volumeScale)*C.volume
+        return adjusted / 5
     }
 }
 extension Provider {
@@ -34,7 +34,8 @@ extension Market {
     func stars(_ seller:Int,item:String?=nil)->Stars {
         var result=Stars()
         if item==nil,let buckets=members[seller].profile.sampleCounts {result.buckets=buckets}
-        for order in records where order.seller==seller && order.cancelled != true && order.buyer != seller {
+        // Only verified purchases count, so a review, edit or reversal changes ranking on the next search.
+        for order in records where order.seller == seller && order.review != nil && verifiedPurchase(order) {
             guard let review=order.review else{continue}
             if let item,order.listingID != item {continue}
             let value=item==nil ? review.shop:review.service
@@ -42,35 +43,40 @@ extension Market {
         }
         return result
     }
-    func score(_ seller:Int,_ listing:Listing,_ now:Int)->Double {
-        typealias C=RankingConfig
-        let p=ShopService.provider(self,seller,listing.walletShop ?? WalletService.primary)
-        let shop=stars(seller), service=stars(seller,item:listing.id)
-        let share=service.count>0 ? C.serviceShare:0
-        let quality=shop.quality*(1-share)+service.quality*share
-        let km=p.km ?? C.unknownDistanceKm
-        let days=listing.bookable ? p.daysUntilOpen(now):7
-        let ready=days==7 ? 0:C.availability/Double(1+days)
-        return quality+ready+C.distance/(1+km/C.distanceScaleKm)+(p.isNew(now) ? C.newBoost:0)
-    }
-    func search(_ term:String,today:Int=Days.today,filter:RateFilter=RateFilter())->[(Int,Listing)] {
-        let query=AIService.clean(term)
-        let category=AIService.category(query)
-        let values=visible.filter {seller,item in
-            guard filter.accepts(item) else{return false}
-            let shop=ShopService.get(self,seller,item.walletShop ?? WalletService.primary)
-            let text=AIService.clean([item.name,item.summary,shop["name"],shop["short"]].joined(separator:" "))
-            return query.isEmpty || text.contains(query) || (category != "Other" && AIService.category(item.name)==category && AIService.compatible(query,with:item.name,category:category))
-        }
-        return values.map{pair in (pair,score(pair.0,pair.1,today))}.sorted{$0.1>$1.1}.map{$0.0}
-    }
     func reputation(_ seller:Int)->String {
         let provider=members[seller].profile
-        return (provider.isNew(Days.today) ? "New · ":"")+stars(seller).label+(provider.km.map{" · \($0) km"} ?? "")
+        return (provider.isNew(Days.today) ? "New · " : "") + stars(seller).label
     }
-    func eligible(_ r:Record,today:Int=Days.today)->Bool {
-        r.buyer==current && r.seller != current && members.indices.contains(r.seller)
-            && r.cancelled != true && r.date<=today && (r.review?.editable(today) ?? true)
+    // The order behind a purchase record. A placed trade for the same Ask is authoritative.
+    func purchaseOrder(_ r: Record) -> Trade? {
+        trades.first { $0.id == r.id }
+            ?? r.askID.flatMap { key in trades.first { $0.ask == key && $0.placed != nil } }
+    }
+
+    // A completed purchase between two different accounts that was not cancelled, refunded,
+    // returned or disputed. A legacy record without an order is complete when it was recorded.
+    func verifiedPurchase(_ r: Record) -> Bool {
+        guard r.buyer != r.seller, r.cancelled != true, members.indices.contains(r.buyer),
+            members.indices.contains(r.seller)
+        else { return false }
+        guard let order = purchaseOrder(r) else { return true }
+        return order.id == r.id && order.buyer == r.buyer && order.seller == r.seller
+            && order.stage == .completed && order.completed != nil && order.payment.state != .refunded
+    }
+
+    func eligible(_ r: Record, today: Int = Days.today) -> Bool {
+        r.buyer == current && r.seller != current && me.active && verifiedPurchase(r)
+            && members[r.seller].erased != true && r.date <= today && (r.review?.editable(today) ?? true)
+    }
+
+    // Tells the buyer whether their rating currently feeds the seller's ranking.
+    func ratingStatus(_ r: Record) -> String? {
+        guard r.review != nil else { return nil }
+        if verifiedPurchase(r) { return "Your rating counts toward this shop’s ranking." }
+        if r.cancelled != true, purchaseOrder(r)?.problem == true {
+            return "Rating paused while a return or dispute is open."
+        }
+        return "Rating not counted. This order was refunded or cancelled."
     }
     // Re-read the canonical completed purchase rather than trusting the form.
     @discardableResult mutating func rate(_ order:String,shop:Int,service:Int,text:String="",photo:Attachment?=nil,today:Int=Days.today)->Bool {

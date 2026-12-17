@@ -189,7 +189,9 @@ final class DeviceAlerts:NSObject,UNUserNotificationCenterDelegate,ObservableObj
         guard !AccountRoot.testing else{return}
         for n in notices {
             let body=UNMutableNotificationContent()
-            body.title="Hafi · Order update";body.body=n.message;body.sound = .default
+            body.title = n.kind == nil ? "Hafi · Order update" : "Hafi · Stock"
+            body.body = n.message
+            body.sound = .default
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:n.id,content:body,trigger:nil))
         }
     }

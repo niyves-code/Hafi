@@ -5,6 +5,9 @@ struct AskComposer:View {
     @Binding var draft:AskDraft
     @StateObject private var capture=AskCapture()
     @FocusState private var focus:String?
+    @State private var enquiry: String?
+    @State private var showChat = false
+    @State private var prefill: (room: String, text: String)?
     @Environment(\.dynamicTypeSize) private var size
     private var desk:Desk {market.desk}
     private func manual<T>(_ path:WritableKeyPath<AskDraft,T>,_ label:String)->Binding<T>{
@@ -12,10 +15,28 @@ struct AskComposer:View {
             var next=draft;next.edit(label);next[keyPath:path]=v;draft=next
         })
     }
-    private func analyze(){
-        guard desk.page=="ask" else{return}
-        var d=draft;AIService.suggest(&d);draft=d
-        if !desk.warning.isEmpty {market.desk.warning=""}
+    private var revision: AskRevision { AskRevision(owner: market.current, draft: draft) }
+
+    private func analyze(_ request: AskRevision) async {
+        guard
+            !draft.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.photos.isEmpty
+                || !draft.reviewed.isEmpty
+        else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(280))
+        } catch { return }
+        guard request == revision else { return }
+        let original = draft
+        let result = await Task.detached(priority: .userInitiated) {
+            var next = original
+            AIService.suggest(&next)
+            return next
+        }.value
+        guard !Task.isCancelled, desk.page == "ask", request.matches(owner: market.current, draft: draft),
+            original == draft
+        else { return }
+        if result != draft { draft = result }
+        if !desk.warning.isEmpty { market.desk.warning = "" }
     }
     private func title(_ name:String,_ icon:String)->some View {
         HStack(spacing:6){
@@ -35,7 +56,6 @@ struct AskComposer:View {
             HStack(alignment:.top,spacing:10){
                 TextField("A ride, rice, an electrician…",text:$draft.text,axis:.vertical)
                     .lineLimit(2...6).focused($focus,equals:"request").accessibilityIdentifier("askText")
-                    .onChange(of:draft.text){_,_ in analyze()}
                 Button {
                     focus=nil
                     let prefix=draft.text.isEmpty ? "":draft.text+" "
@@ -48,12 +68,14 @@ struct AskComposer:View {
             }
             if capture.listening {Text("Listening… Tap stop to edit.").font(.footnote)}
             Divider()
-            Pictures(photos:$draft.photos).onChange(of:draft.photos){_,_ in analyze()}
+            Pictures(photos: $draft.photos)
             if !capture.message.isEmpty {Text(capture.message).font(.footnote).foregroundStyle(.secondary)}
-            if !draft.question.isEmpty || !draft.answer.isEmpty {
+            if (!draft.question.isEmpty && draft.needsArea != true) || !draft.answer.isEmpty {
                 Divider()
-                if !draft.question.isEmpty {Label(draft.question,systemImage:"sparkles").font(.subheadline.bold()).foregroundStyle(Color.hafi)}
-                TextField("Add a detail",text:$draft.answer).focused($focus,equals:"detail").onChange(of:draft.answer){_,_ in analyze()}
+                if !draft.question.isEmpty && draft.needsArea != true {
+                    Label(draft.question, systemImage: "sparkles").font(.subheadline.bold()).foregroundStyle(Color.hafi)
+                }
+                TextField("Add a detail", text: $draft.answer).focused($focus, equals: "detail")
             }
         }.askCard()
     }
@@ -73,7 +95,8 @@ struct AskComposer:View {
                 Spacer()
                 Button {focus=nil;capture.locate{manual(\.address,"Location").wrappedValue=$0}} label:{Label("Use current",systemImage:"location.fill").font(.footnote.bold())}
             }
-            TextField("Address or "+desk.zones[desk.area],text:manual(\.address,"Location")).focused($focus,equals:"address")
+            if draft.needsArea == true { Text(draft.question).font(.footnote.bold()) }
+            TextField("Neighbourhood", text: manual(\.address, "Location")).focused($focus, equals: "address")
             Divider()
             title("Urgency","clock")
             Picker("Urgency",selection:manual(\.urgency,"Urgency")){
@@ -86,35 +109,94 @@ struct AskComposer:View {
             }
             Divider()
             title("Budget in BIF","banknote")
+            if !draft.suggested.isDisjoint(with: ["Minimum budget", "Maximum budget"]) {
+                Text("AI suggested").font(.caption2.bold()).foregroundStyle(Color.hafi)
+            }
             HStack{
-                TextField("Minimum",text:$draft.low).focused($focus,equals:"low")
+                TextField(draft.label("Minimum budget"), text: manual(\.low, "Minimum budget")).focused(
+                    $focus, equals: "low")
                 Text("–").foregroundStyle(.secondary)
-                TextField("Maximum",text:$draft.high).focused($focus,equals:"high")
+                TextField(draft.label("Maximum budget"), text: manual(\.high, "Maximum budget"))
+                    .accessibilityIdentifier("askMaximum").focused($focus, equals: "high")
             }.textFieldStyle(.roundedBorder).keyboardType(.numberPad)
         }.askCard()
     }
     @ViewBuilder private var suggestions:some View {
-        let matches=market.matches(draft)
+        // Only a finished analysis of the current draft can report a stock miss.
+        let outcome = draft.reviewed == draft.fingerprint ? market.askOutcome(draft) : .unresolved
+        switch outcome {
+        case .found(let matches): found(matches)
+        case .nothingFound(let sellers): fallback(sellers)
+        case .noOpenings:
+            Label("No open times nearby for this service. Try a later time or another area.", systemImage: "calendar")
+                .font(.subheadline).askCard()
+        case .unresolved: EmptyView()
+        }
+    }
+    private func fallback(_ sellers: [PastSeller]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Nothing found right now").font(.headline).accessibilityIdentifier("nothingFound")
+            if sellers.isEmpty {
+                Text("No nearby seller has sold this before. Edit your Ask or try another area.").font(.footnote)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Button("Edit Ask") { focus = "request" }
+                    Spacer()
+                    Button("Change area") { focus = "address" }
+                }.font(.subheadline.bold())
+            }
+            ForEach(sellers) { past in
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(past.shop).font(.headline)
+                    Text(market.reputation(past.seller) + " · " + past.distanceLabel).font(.subheadline)
+                    Text("This seller sold it before. Would you like to ask if they have more?").font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button {
+                        focus = nil
+                        capture.cancel()
+                        enquiry = ChatService.askPastSeller(&market, id: past.id, draft: draft)
+                        prefill = enquiry.map { ($0, ChatService.pastSellerPrompt(draft)) }
+                        showChat = enquiry != nil
+                        if !showChat { market.desk.warning = "This seller is no longer available. Review your Ask." }
+                    } label: {
+                        Label("Ask if they have more", systemImage: "message")
+                    }.font(.subheadline.bold()).accessibilityIdentifier("pastSellerChat")
+                        .accessibilityLabel("Ask " + past.shop + " if they have more")
+                }
+            }
+        }.askCard()
+    }
+    @ViewBuilder private func found(_ matches: [Match]) -> some View {
         if !matches.isEmpty {
             VStack(alignment:.leading,spacing:14) {
                 Label("AI suggested",systemImage:"sparkles").font(.headline).foregroundStyle(Color.hafi)
-                Text("Ask everyone matched, or select one provider.").font(.footnote).foregroundStyle(.secondary)
-                ForEach(matches.indices,id:\.self){i in
-                    let match=matches[i],q=match.quote
-                    if let id=q.seller {
-                        Divider()
-                        Button {draft.target=draft.target==id ? nil:id} label:{
-                            HStack(alignment:.top) {
-                                VStack(alignment:.leading,spacing:6) {
-                                    Text(q.shop).font(.headline)
-                                    Text(desk.money(q.total)+" · "+market.reputation(id)).font(.subheadline)
-                                    Text(q.reason ?? "").font(.footnote).foregroundStyle(match.warning==nil ? Color.secondary:Color.orange)
-                                }
-                                Spacer()
-                                Image(systemName:draft.target==id ? "checkmark.circle.fill":"circle").font(.title2).foregroundStyle(Color.hafi)
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(.plain).disabled(match.days==7)
-                    }
+                Text("Tap a listing to chat, or send your Ask to nearby sellers.").font(.footnote).foregroundStyle(
+                    .secondary)
+                ForEach(matches) { match in
+                    Divider()
+                    Button {
+                        focus = nil
+                        capture.cancel()
+                        enquiry = ChatService.enquire(&market, id: match.id)
+                        prefill = nil
+                        showChat = enquiry != nil
+                        if !showChat { market.desk.warning = "Listing unavailable. Try another seller." }
+                    } label: {
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(match.item.name).font(.headline)
+                                Text(match.quote.shop + " · " + market.reputation(match.seller)).font(.subheadline)
+                                Text(desk.money(match.quote.total) + " · " + match.distanceLabel)
+                                    .font(.subheadline.weight(.medium))
+                                Text(match.quote.reason ?? "").font(.footnote)
+                                    .foregroundStyle(match.warning == nil ? Color.secondary : Color.orange)
+                            }
+                            Spacer()
+                            Image(systemName: "message").foregroundStyle(Color.hafi)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("matchChat").accessibilityHint(
+                        "Chat with this seller")
                 }
             }.askCard()
         }
@@ -128,10 +210,15 @@ struct AskComposer:View {
             PrimaryAction(title:draft.target==nil ? "Send Ask":"Ask selected provider",icon:"paperplane.fill"){
                 focus=nil;capture.cancel()
                 market.submit(draft)
+                if desk.page == "ask", !draft.question.isEmpty {
+                    focus = draft.needsArea == true ? "address" : "detail"
+                }
             }.disabled(capture.listening)
             Text("Local demo · Responses are simulated").font(.caption).foregroundStyle(.secondary)
         }.padding(.horizontal,18).padding(.bottom,22)
-        .onChange(of:draft.language){_,_ in capture.stop();analyze()}
+            .sheet(isPresented: $showChat) { ChatsView(market: $market, selected: enquiry, prefill: prefill) }
+            .task(id: revision) { [revision] in await analyze(revision) }
+            .onChange(of: draft.language) { _, _ in capture.stop() }
         .onDisappear {capture.cancel()}
         .toolbar {ToolbarItemGroup(placement:.keyboard){Spacer();Button("Done"){focus=nil}}}
     }

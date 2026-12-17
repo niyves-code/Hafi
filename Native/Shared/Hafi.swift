@@ -18,11 +18,16 @@ struct Request: Codable, Equatable {
     let part: String, amount: Int, area: String, due: Int
     var quotes: [Quote] = []
     var orderOnly:Bool?
+    var enquiryKey: String?
     var chosen: Int?
     var collected: Bool?
     var key:String?,posted:Double?,distance:Double?,direct:Int?
     var category:String?, date:Int?, photos:[Attachment]?, budget:String?
     var targetShop:String?
+    var itemKey: String?
+    var unit: String?
+    var budgetLow: Int?
+    var budgetHigh: Int?
     var status:String { !pending ? "Closed" : quotes.isEmpty ? "Open":"Has responses" }
     var info:String {[category,amount>1 ? "Qty \(amount)":nil,budget,date.map{Days.text($0)}].compactMap{$0}.filter{!$0.isEmpty}.joined(separator:" · ")}
     var label: String { part }

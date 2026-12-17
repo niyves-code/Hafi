@@ -70,6 +70,71 @@ enum ChatService {
     }
     static func unread(_ m:Market)->Int {m.me.account.alerts[1] ? roomList(m).filter{!$0.blocked}.reduce(0){$0+$1.unread}:0}
     static func room(_ m:Market,_ id:String)->Room? {roomList(m).first{$0.id==id}}
+    // A private enquiry is hidden from Nearby Asks and never opens a checkout on tap.
+    static func enquire(_ m: inout Market, id: String) -> String? {
+        let draft = m.desk.draft
+        guard let match = m.matches(draft).first(where: { $0.id == id }) else { return nil }
+        let key = draft.enquiryKey ?? UUID().uuidString
+        if let prior = m.desk.orders.first(where: {
+            $0.enquiryKey == key && $0.pending && $0.direct == match.seller && $0.targetShop == match.branch
+                && $0.quotes.first?.listingID == match.item.id
+        }), let thread = prior.quotes.first?.thread {
+            markRead(&m, thread)
+            return thread
+        }
+        let thread = UUID().uuidString
+        var quote = match.quote
+        quote.total = 0
+        quote.tax = nil
+        quote.reason = nil
+        quote.thread = thread
+        let shop = ShopService.get(m, match.seller, match.branch)
+        let enquiry = Request(
+            part: match.item.name, amount: draft.count, area: shop["area"], due: draft.urgency,
+            quotes: [quote], orderOnly: true, enquiryKey: key, key: UUID().uuidString,
+            direct: match.seller, category: draft.category, targetShop: match.branch,
+            itemKey: draft.itemKey, unit: draft.unit)
+        m.desk.draft.enquiryKey = key
+        m.desk.orders.append(enquiry)
+        return thread
+    }
+
+    // Opens only on the buyer's consent, from a row still on the fallback list. It sends nothing,
+    // names no listing or price, and reuses one pending enquiry per seller, shop and item.
+    static func askPastSeller(
+        _ m: inout Market, id: String, draft: AskDraft, browsing: Bool = false, filter: RateFilter = RateFilter(),
+        today: Int = Days.today
+    ) -> String? {
+        guard
+            case .nothingFound(let sellers) = MatchingService.outcome(
+                m, draft: draft, browsing: browsing, filter: filter, today: today),
+            let past = sellers.first(where: { $0.id == id })
+        else { return nil }
+        let item = AIService.clean(draft.itemKey ?? "")
+        if let prior = m.desk.orders.first(where: {
+            $0.orderOnly == true && $0.pending && $0.direct == past.seller && $0.targetShop == past.branch
+                && $0.quotes.first?.listingID == nil && AIService.clean($0.itemKey ?? "") == item
+        }), let thread = prior.quotes.first?.thread {
+            markRead(&m, thread)
+            return thread
+        }
+        let thread = UUID().uuidString
+        let shop = ShopService.get(m, past.seller, past.branch)
+        let quote = Quote(shop: past.shop, total: 0, minutes: 0, thread: thread, seller: past.seller, km: past.km)
+        let enquiry = Request(
+            part: item.capitalized, amount: draft.count, area: shop["area"], due: draft.urgency, quotes: [quote],
+            orderOnly: true, enquiryKey: UUID().uuidString, key: UUID().uuidString, direct: past.seller,
+            category: draft.category, targetShop: past.branch, itemKey: draft.itemKey, unit: draft.unit)
+        m.desk.orders.append(enquiry)
+        return thread
+    }
+
+    // Prefilled in the composer. The buyer edits and sends it.
+    static func pastSellerPrompt(_ draft: AskDraft) -> String {
+        let item = AIService.clean(draft.itemKey ?? "")
+        return "Hello, do you have " + (item.isEmpty ? "this" : item) + " available now?"
+    }
+
     static func open(_ m:inout Market,_ index:Int)->String? {
         guard let r=m.desk.selected,r.quotes.indices.contains(index),let seller=r.quotes[index].seller,seller != m.current else{return nil}
         let id=r.quotes[index].thread ?? UUID().uuidString
@@ -160,7 +225,14 @@ enum ChatService {
         let shop=r.targetShop ?? WalletService.primary
         let provider=ShopService.provider(m,m.current,shop)
         var q=Quote(shop:provider.name,total:price,minutes:0,seller:m.current,km:card.km,availability:slot)
-        q.listingID=m.shop.listings.first{$0.enabled && ($0.walletShop ?? WalletService.primary)==shop && AIService.category($0.name)==r.category}?.id
+        // A goods listing moves stock when paid, so it must name the requested item. Otherwise the offer stays unlisted.
+        let key = AIService.clean(r.itemKey ?? "")
+        q.listingID =
+            m.shop.listings.first {
+                $0.enabled && ($0.walletShop ?? WalletService.primary) == shop
+                    && AIService.category($0.name) == r.category
+                    && ($0.service || (!key.isEmpty && AIService.clean($0.name).contains(key)))
+            }?.id
         q.thread=id
         q.messages=[ChatMessage(sender:m.current,body:message,offer:price)]
         if let existing {m.members[card.buyer].desk.orders[i].quotes[existing]=q}

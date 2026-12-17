@@ -201,7 +201,15 @@ extension Market {
 extension Market {
     // App preview fixtures use the same transitions as a real checkout.
     mutating func installOrderSamples(now:Double=OrderService.now) {
-        defer{installDurationSamples();installWalletSamples(now);installProfiles()}
+        defer {
+            installDurationSamples()
+            installWalletSamples(now)
+            installProfiles()
+            installDemoPins()
+            installStockCheck(now)
+            installPastSale(now)
+            installRatingExample(now)
+        }
         guard seedVersion==5, members.first?.identity==Self.email else{return}
         let ids=[0]+members.indices.filter{members[$0].identity.isEmpty}
         guard ids.count>=13 else{return}
@@ -364,6 +372,166 @@ extension Market {
 }
 
 extension Market {
+    // Fictional demo coordinates. Only upgrade the former shared placeholder on seeded shops.
+    private mutating func installDemoPins() {
+        guard seedVersion == 9 else { return }
+        let pins = [
+            "Aline Niyonkuru": "-3.324,29.375", "Jean Ndayishimiye": "-3.341,29.381",
+            "Bella Irakoze": "-3.373,29.362", "Chantal Ntahombaye": "-3.322,29.371",
+            "Eric Manirakiza": "-3.345,29.360", "Diane Nizigiyimana": "-3.319,29.374",
+            "Garage Hakizimana": "-3.338,29.383", "Claude Nduwayo": "-3.350,29.365",
+            "Divine Uwimana": "-3.322,29.368", "Quincaillerie Mugisha": "-3.339,29.380",
+            "Odette Niyonzima": "-3.318,29.372", "Salon Keza": "-3.365,29.383",
+            "Auto Mugisha": "-3.382,29.370", "Bâtir Kinama": "-3.327,29.373",
+            "Isuku Services": "-3.349,29.364",
+        ]
+        for i in members.indices where members[i].identity.isEmpty {
+            guard let pin = pins[members[i].profile.name],
+                members[i].shops?[WalletService.primary]?["pin"] == "-3.382, 29.364"
+            else { continue }
+            members[i].shops?[WalletService.primary]?["pin"] = pin
+        }
+        seedVersion = 10
+    }
+
+    // One fictional demo listing whose stock has not been checked for over a week.
+    private mutating func installStockCheck(_ now: Double) {
+        guard seedVersion == 10 else { return }
+        defer { seedVersion = 11 }
+        guard members.first?.identity == Self.email,
+            let j = members[0].profile.listings.firstIndex(where: { $0.name == "PVC elbow 25 mm" && !$0.service })
+        else { return }
+        members[0].profile.listings[j].stockChecked = now - OrderConfig.staleStock - 3600
+    }
+
+    // One fictional seller whose mangoes sold out after a completed sale, for the past-seller fallback.
+    // Built directly so the fictional owner gets no restock notice.
+    private mutating func installPastSale(_ now: Double) {
+        guard seedVersion == 11 else { return }
+        defer { seedVersion = 12 }
+        func fictional(_ name: String) -> Int? {
+            members.indices.first { members[$0].identity.isEmpty && members[$0].profile.name == name }
+        }
+        guard members.first?.identity == Self.email, let seller = fictional("Odette Niyonzima"),
+            let buyer = fictional("Chantal Ntahombaye"),
+            !members[seller].profile.listings.contains(where: { $0.name == "Mangoes" })
+        else { return }
+        let time = now - 2 * 86400
+        var mango = Listing(
+            name: "Mangoes", summary: "Ripe local mangoes",
+            details: "Ripe local mangoes. Price per unit for collection at the shop.", price: 500, service: false)
+        mango.stock = 0
+        mango.stockChecked = time
+        members[seller].profile.listings.append(mango)
+        var o = Trade(
+            buyer: buyer, seller: seller, service: false, products: [BillLine(mango, quantity: 6)],
+            listingIDs: [mango.id])
+        o.sample = true
+        o.number = "HF-PS-301"
+        o.category = AIService.category(mango.name)
+        o.pickup = members[seller].profile.area
+        o.payment.method = .cash
+        o.payment.state = .received
+        o.placed = time - 600
+        o.accepted = time - 480
+        o.delivered = time - 60
+        o.completed = time
+        o.stage = .completed
+        o.stockTaken = true
+        o.events = [
+            OrderEvent(stage: .placed, time: time - 600, title: "Placed"),
+            OrderEvent(stage: .accepted, time: time - 480, title: "Accepted"),
+            OrderEvent(stage: .delivered, time: time - 60, title: "Delivered"),
+            OrderEvent(stage: .completed, time: time, title: "Completed"),
+        ]
+        o.itemKeys = OrderService.itemKeys(self, o)
+        trades.append(o)
+        let owner = members[seller].profile
+        records.insert(
+            Record(
+                id: o.id, buyer: buyer, seller: seller, provider: owner.name, area: owner.area, item: o.title,
+                date: OrderService.day(time), amount: o.total - o.tax, tax: o.tax, issued: true, sample: true,
+                category: o.category, billingLines: o.lines, listingID: mango.id), at: 0)
+    }
+
+    // Two fictional, unrated dairy shops in Kinama with the same milk, and one unrated completed
+    // purchase from the second by the demo buyer. Rating it moves that shop ahead in the same Ask.
+    private mutating func installRatingExample(_ now: Double) {
+        guard seedVersion == 12 else { return }
+        defer { seedVersion = 13 }
+        let key = WalletService.primary
+        guard members.first?.identity == Self.email,
+            let template = members.firstIndex(where: { $0.identity.isEmpty && $0.profile.name == "Bâtir Kinama" }),
+            let base = members[template].shops?[key],
+            !members.contains(where: { $0.profile.name == "Laiterie Amahoro" })
+        else { return }
+        var sellers = [Int]()
+        for (shop, first, last, pin) in [
+            ("Laiterie Amahoro", "Josiane", "Ndikumana", "-3.326,29.372"),
+            ("Ferme Ubuntu", "Pacifique", "Nimbona", "-3.326,29.374"),
+        ] {
+            let id = members.count
+            let milk = Listing(
+                name: "Fresh milk", summary: "Fresh cow milk",
+                details: "Fresh cow milk. Price per litre for collection at the shop.", stock: 40,
+                stockChecked: now, unit: "litre", price: 1500, service: false)
+            var p = Provider(name: shop, area: "Kinama", days: Array(0...6), listings: [milk], km: 1.2)
+            p.billing = BillingProfile(
+                phone: "+257 00 00 00 " + String(id), address: "Kinama, Bujumbura", tin: "DEMO-R" + String(id))
+            p.avatar = Attachment(file: "seed-portrait", hint: "")
+            var member = Member(identity: "", verifier: "", first: first, middle: "", last: last, profile: p)
+            var d = base
+            d["name"] = shop
+            d["short"] = String(shop.prefix(14))
+            d["category"] = AIService.category(milk.name)
+            d["sub"] = milk.name
+            d["summary"] = "Local dairy in Kinama"
+            d["serviceArea"] = "5 km around Kinama"
+            d["registration"] = "DEMO-" + String(id + 1)
+            d["pin"] = pin
+            d.billing = p.billing
+            d["whatsapp"] = p.billing.phone
+            d.holder = first + " " + last
+            d.lastFour = String(format: "%04d", 1000 + id)
+            member.shops = [key: d]
+            members.append(member)
+            sellers.append(id)
+        }
+        let seller = sellers[1]
+        let time = now - 86400
+        let listing = members[seller].profile.listings[0]
+        var o = Trade(
+            buyer: 0, seller: seller, service: false, products: [BillLine(listing, quantity: 2)],
+            listingIDs: [listing.id])
+        o.sample = true
+        o.number = "HF-RT-401"
+        o.category = AIService.category(listing.name)
+        o.pickup = "Kinama"
+        o.payment.method = .cash
+        o.payment.state = .received
+        o.placed = time - 600
+        o.accepted = time - 480
+        o.delivered = time - 60
+        o.completed = time
+        o.stage = .completed
+        o.stockTaken = true
+        o.events = [
+            OrderEvent(stage: .placed, time: time - 600, title: "Placed"),
+            OrderEvent(stage: .accepted, time: time - 480, title: "Accepted"),
+            OrderEvent(stage: .delivered, time: time - 60, title: "Delivered"),
+            OrderEvent(stage: .completed, time: time, title: "Completed"),
+        ]
+        o.itemKeys = OrderService.itemKeys(self, o)
+        members[seller].profile.listings[0].stock = 38
+        trades.append(o)
+        let owner = members[seller].profile
+        records.insert(
+            Record(
+                id: o.id, buyer: 0, seller: seller, provider: owner.name, area: owner.area, item: o.title,
+                date: OrderService.day(time), amount: o.total - o.tax, tax: o.tax, issued: false, sample: true,
+                category: o.category, billingLines: o.lines, listingID: listing.id), at: 0)
+    }
+
     private mutating func installProfiles(){
         guard seedVersion==8 else{return}
         let user=current

@@ -56,6 +56,152 @@ public class AccessRunner extends Instrumentation {
         act(action,find(action,text));
         check(expected);
     }
+    void askUnderstanding() throws Exception {
+        go("ask","core");
+        EditText input=a.fields.get("askText");
+        runOnMainSync(()->{
+            input.requestFocus();
+            input.setText("Help");
+            input.setText("2 bags of rice in Kinama today under 15 000 FBu");
+            input.setSelection(2);
+        });
+        for(int n=0;n<60;n++){
+            waitForIdleSync();
+            if("15000".equals(a.fields.get("high").getText().toString()))break;
+            SystemClock.sleep(100);
+        }
+        if(a.fields.get("askText")!=input || !input.isFocused() || input.getSelectionStart()!=2)
+            throw new AssertionError("Preview replaced the active editor");
+        if(!"15000".equals(a.fields.get("high").getText().toString()) ||
+                !"Kinama".equals(a.fields.get("address").getText().toString()) ||
+                !"2".equals(a.fields.get("qty").getText().toString()))
+            throw new AssertionError("Missing automatic Ask suggestions");
+        JSONArray blocks=a.view.getJSONArray("blocks");
+        String match="";
+        for(int i=0;i<blocks.length();i++){
+            String action=blocks.getJSONObject(i).optString("action");
+            if(action.startsWith("matchChat.")){match=action;break;}
+        }
+        if(match.isEmpty())throw new AssertionError("No matching rice listing");
+        go(match,"chat");
+        find("","Awaiting offer");
+        back("core");
+        int before=a.state.getJSONArray("orders").length();
+        go(match,"chat");
+        back("core");
+        if(a.state.getJSONArray("orders").length()!=before)throw new AssertionError("Duplicate enquiry");
+        EditText restored=a.fields.get("askText");
+        runOnMainSync(()->{
+            a.fields.get("high").setText("18000");
+            restored.setText("3 bags of rice in Kinama today under 20 000 FBu");
+            a.act("submit",0);
+        });
+        SystemClock.sleep(600);
+        waitForIdleSync();
+        JSONArray orders=a.state.getJSONArray("orders");
+        JSONObject sent=orders.getJSONObject(0);
+        if(!"offers".equals(a.state.optString("page")) || orders.length()!=before+1 ||
+                sent.optInt("amount")!=3 || sent.optInt("budgetHigh")!=18000 ||
+                !"rice".equals(sent.optString("itemKey")))
+            throw new AssertionError("Expected one Ask with the latest text and manual budget");
+        report+=" ask/preview/focus/single-send";
+    }
+    String action(String prefix) throws Exception {
+        JSONArray blocks=a.view.getJSONArray("blocks");
+        for(int i=0;i<blocks.length();i++){
+            String action=blocks.getJSONObject(i).optString("action");
+            if(action.startsWith(prefix))return action;
+        }
+        return "";
+    }
+    // Sold-out seeded mangoes offer the past seller. Consent opens an empty chat with an editable prompt.
+    void pastSellers() throws Exception {
+        go("ask","core");
+        EditText input=a.fields.get("askText");
+        runOnMainSync(()->{input.requestFocus();input.setText("Mangoes in Kinama");});
+        String past="";
+        for(int n=0;n<60 && past.isEmpty();n++){
+            waitForIdleSync();
+            past=action("pastSeller.");
+            if(past.isEmpty())SystemClock.sleep(100);
+        }
+        if(past.isEmpty())throw new AssertionError("No past seller");
+        find("","Nothing found right now");
+        find("","This seller sold it before. Would you like to ask if they have more?");
+        if(!action("matchChat.").isEmpty())throw new AssertionError("Sold-out listing offered as stock");
+        go(past,"chat");
+        if(!"Hello, do you have mango available now?".equals(a.fields.get("message").getText().toString()))
+            throw new AssertionError("Missing prefilled enquiry");
+        find("","Awaiting offer");
+        JSONArray blocks=a.view.getJSONArray("blocks");
+        for(int i=0;i<blocks.length();i++)
+            if("bubble".equals(blocks.getJSONObject(i).optString("kind")))throw new AssertionError("Enquiry sent without consent");
+        int before=a.state.getJSONArray("orders").length();
+        back("core");go(past,"chat");back("core");
+        if(a.state.getJSONArray("orders").length()!=before)throw new AssertionError("Duplicate past-seller enquiry");
+        report+=" ask/past-seller/consent";
+    }
+    String value(String field){return a.fields.get(field).getText().toString();}
+    // A dictated offer fills the editor. The missing count is asked for and only a confirmed review saves.
+    void listingOffer() throws Exception {
+        go("shop","shop");act("role",0);check("shop");
+        go("add","editor");
+        find("","What are you selling?");find("offer","");
+        runOnMainSync(()->{a.extra.put("result","Mangoes, 500 each");a.apply("dictated",0);});
+        waitForIdleSync();check("editor");
+        if(!value("listingOffer").equals("Mangoes, 500 each")||!value("name").equals("Mangoes")||
+                !value("price").equals("500")||!value("unit").equals("piece")||!value("stock").isEmpty())
+            throw new AssertionError("Offer did not fill the editor");
+        find("","How many are in stock?");
+        runOnMainSync(()->{a.fields.get("summary").setText("Fresh mangoes");a.fields.get("description").setText("Ripe mangoes");});
+        go("saveListing","editor");find("","How many are in stock?");
+        runOnMainSync(()->a.fields.get("stock").setText("40"));
+        go("saveListing","editor");
+        find("","Check before saving · Mangoes · 500 BIF per piece · 40 in stock");
+        find("saveListing","Confirm and save");
+        go("saveListing","shop");find("edit","Mangoes");
+        report+=" listing/offer/review";
+    }
+    String firstMatch() throws Exception {
+        JSONArray blocks=a.view.getJSONArray("blocks");
+        for(int i=0;i<blocks.length();i++){
+            JSONObject block=blocks.getJSONObject(i);
+            if(block.optString("action").startsWith("matchChat."))return block.optString("detail");
+        }
+        return "";
+    }
+    String awaitFirstMatch(String shop) throws Exception {
+        String top="";
+        for(int n=0;n<60 && !top.startsWith(shop);n++){
+            waitForIdleSync();
+            top=firstMatch();
+            if(!top.startsWith(shop))SystemClock.sleep(100);
+        }
+        if(!top.startsWith(shop))throw new AssertionError("Expected "+shop+" first, found "+top);
+        return top;
+    }
+    // Rating the seeded completed milk purchase moves that seller ahead of an unrated equal in the same Ask.
+    void ratingRanking() throws Exception {
+        go("ask","core");
+        EditText input=a.fields.get("askText");
+        runOnMainSync(()->{input.requestFocus();input.setText("Fresh milk in Kinama");});
+        awaitFirstMatch("Laiterie Amahoro · No ratings");
+        go("shop","shop");act("role",1);check("shop");
+        go("ordersBuyer","orders/queue");act("o.tab",1);check("orders/queue");
+        open("o.open","Fresh milk","orders/detail");
+        go("o.rate","rating");
+        act("stars",4);check("rating");act("serviceStars",4);check("rating");
+        go("saveReview","orders/detail");
+        find("o.rate","Edit rating");
+        find("","Your rating counts toward this shop’s ranking.");
+        back("orders/queue");back("shop");
+        go("ask","core");
+        EditText again=a.fields.get("askText");
+        if(!"Fresh milk in Kinama".equals(again.getText().toString()))
+            runOnMainSync(()->{again.requestFocus();again.setText("Fresh milk in Kinama");});
+        awaitFirstMatch("Ferme Ubuntu · 5.0 ★ · 1 ratings");
+        report+=" rating/ranking";
+    }
     void keyboard(){
         runOnMainSync(()->{
             EditText name=a.fields.get("description");
@@ -258,10 +404,23 @@ public class AccessRunner extends Instrumentation {
             for(String k:new String[]{"alerts","settings","historyBills","reports","favorites","chats"}){
                 go(k,k);
                 if(k.equals("reports"))for(int p=0;p<5;p++){act("period",p);check(k);}
-                if(k.equals("alerts"))go("refresh","alerts");
+                if(k.equals("alerts")){
+                    go("refresh","alerts");
+                    // The seeded demo listing asks for a stock check. It opens the editor and is confirmed once.
+                    open("noticeStock","PVC elbow 25 mm","editor");back("alerts");
+                    act("confirmStock",find("confirmStock",""));check("alerts");
+                    JSONArray after=a.view.optJSONArray("blocks");
+                    for(int n=0;n<after.length();n++)
+                        if("confirmStock".equals(after.optJSONObject(n).optString("action")))throw new AssertionError("stock reminder still open");
+                    find("noticeStock","PVC elbow 25 mm");
+                }
                 if(k.equals("chats")){go("openRoom","chat");back("chats");}
                 back("more");
             }
+            askUnderstanding();
+            pastSellers();
+            listingOffer();
+            ratingRanking();
             result.putString("passed",report);finish(Activity.RESULT_OK,result);
         }catch(Throwable t){result.putString("failed",report+" "+t);finish(Activity.RESULT_CANCELED,result);}
     }

@@ -103,7 +103,11 @@ struct ShopReviews:View {
                     ForEach(lines.indices,id:\.self){Text(lines[$0])}
                 }
                 DisclosureGroup("Listings"){
-                    let listings=p.listings.filter{$0.enabled && ($0.walletShop ?? WalletService.primary)==key}
+                    let listings = p.listings.filter {
+                        ($0.walletShop ?? WalletService.primary) == key
+                            && (seller == market.current
+                                || MatchingService.available(market, seller: seller, item: $0, quantity: 1))
+                    }
                     if listings.isEmpty {Text("No listings yet")}
                     ForEach(listings){item in NavigationLink(item.name){ListingDetail(market:$market,item:item,seller:seller)}}
                 }
@@ -119,7 +123,11 @@ struct ShopReviews:View {
                 DisclosureGroup("Working calendar"){WorkCalendar(provider:p,busy:market.blockedHours(seller))}
             }
             if stats.count==0 {Text("No ratings yet. Reviews appear after a completed purchase.")}
-            ForEach(market.records.filter{$0.seller==seller && $0.review != nil}){r in
+            // Only reviews that count toward the stars are listed as verified purchases.
+            let counted = market.records.filter {
+                $0.seller == seller && $0.review != nil && market.verifiedPurchase($0)
+            }
+            ForEach(counted) { r in
                 reviewSection(r)
             }
         }.marketList($market).navigationTitle("Shop reviews").navigationBarTitleDisplayMode(.inline)

@@ -74,7 +74,12 @@ struct ShopHome:View {
     @State private var query=""
     @State private var editor:Listing?
     @State private var removing:Listing?
-    @State private var viewing:Listing?
+    @State private var viewing: Match?
+    @State private var near: String?
+    @State private var enquiry: String?
+    @State private var prefill: (room: String, text: String)?
+    @State private var showChat = false
+    private var results: [Match] { market.rankedSearch(query, area: near, filter: filter) }
     var body:some View {
         List {
             Picker("Shop view",selection:$buyer){Text("Shop owner").tag(false);Text("Buyer").tag(true)}
@@ -84,12 +89,18 @@ struct ShopHome:View {
         .toolbar {
             if !buyer {ToolbarItem(placement:.topBarTrailing){Button {editor=Listing()} label:{Label("Add listing",systemImage:"plus")}}}
         }
-        .sheet(item:$editor){ item in ListingEditor(listing:item,provider:market.shop,tax:{ShopService.get(market,market.current,$0 ?? WalletService.primary).tax},shops:WalletService.shops(market),busy:market.blockedHours(market.current),onSave:{guard market.canSave($0) else{return false};market.save($0);return true}) }
-        .sheet(item:$viewing){ item in
-            if let pair=market.visible.first(where:{$0.1.id==item.id}){
-                NavigationStack {ListingDetail(market:$market,item:item,seller:pair.0,pricing:item.cheapest(filter)?.id)}
+            .sheet(item: $editor) { item in OwnerListingEditor(market: $market, listing: item) }
+            .sheet(item: $viewing) { selected in
+                if let match = results.first(where: { $0.id == selected.id }) {
+                    NavigationStack {
+                        ListingDetail(
+                            market: $market, item: match.item, seller: match.seller, pricing: match.quote.duration?.id)
+                    }
+                } else {
+                    ContentUnavailableView("Listing unavailable", systemImage: "storefront")
             }
         }
+            .sheet(isPresented: $showChat) { ChatsView(market: $market, selected: enquiry, prefill: prefill) }
         .confirmationDialog("Remove this listing?",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),titleVisibility:.visible,presenting:removing){item in
             Button("Remove",role:.destructive){market.shop.listings.removeAll{$0.id==item.id}}
         }
@@ -129,6 +140,25 @@ struct ShopHome:View {
         }
         Button("Nearby Asks",systemImage:"location"){reply(-1)}
     }
+    @ViewBuilder private func pastSellers(_ sellers: [PastSeller]) -> some View {
+        Text("Nothing found right now").font(.headline)
+        if sellers.isEmpty { Text("No nearby seller has sold this before. Edit your search or try another area.") }
+        ForEach(sellers) { past in
+            VStack(alignment: .leading, spacing: 6) {
+                Text(past.shop).font(.headline)
+                Text(market.reputation(past.seller) + " · " + past.distanceLabel).font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("This seller sold it before. Would you like to ask if they have more?").font(.subheadline)
+                Button("Ask if they have more", systemImage: "message") {
+                    let draft = market.searchDraft(query, area: near, filter: filter)
+                    enquiry = ChatService.askPastSeller(
+                        &market, id: past.id, draft: draft, browsing: true, filter: filter)
+                    prefill = enquiry.map { ($0, ChatService.pastSellerPrompt(draft)) }
+                    showChat = enquiry != nil
+                }.accessibilityLabel("Ask " + past.shop + " if they have more")
+            }.padding(.vertical, 4)
+        }
+    }
     @ViewBuilder private var buyerSections:some View {
         Section {
             VStack(alignment:.leading,spacing:5){
@@ -144,26 +174,48 @@ struct ShopHome:View {
         Section("Services & goods") {
             TextField("Search shops or services",text:$query).submitLabel(.search)
             DurationFilter(filter:$filter)
-            let results=market.search(query,filter:filter)
-            if results.isEmpty {
-                Text("No matches. Change your search or clear the filters.")
-                Button("Reset search"){query="";filter=RateFilter()}
+            TextField(
+                "Neighbourhood or coordinates",
+                text: Binding(
+                    get: { near ?? market.me.account.area }, set: { near = $0 }
+                )
+            ).accessibilityLabel("Near")
+            let outcome = market.searchOutcome(query, area: near, filter: filter)
+            let matches: [Match] = if case .found(let list) = outcome { list } else { [] }
+            switch outcome {
+            case .found: EmptyView()
+            case .nothingFound(let sellers): pastSellers(sellers)
+            case .noOpenings: Text("No open times nearby for this service. Try a later time or another area.")
+            case .unresolved: Text("No matches. Try another area or clear the filters.")
             }
-            ForEach(results.map{$0.1}){item in
-                if let i=market.visible.first(where:{$0.1.id==item.id})?.0 {
-                    Button {viewing=item} label:{
-                        HStack(spacing:13) {
-                            Image(systemName:item.service ? "wrench.and.screwdriver.fill":"shippingbox.fill").frame(width:40,height:40).background(Color.hafi.opacity(0.12),in:Circle()).foregroundStyle(Color.hafi)
-                            VStack(alignment:.leading,spacing:4) {
-                                Text(item.name).font(.headline)
-                                Text(ShopService.get(market,i,item.walletShop ?? WalletService.primary)["name"]+" · "+ShopService.get(market,i,item.walletShop ?? WalletService.primary)["area"]+" · "+market.reputation(i)).font(.caption).foregroundStyle(.secondary)
-                                Text(item.bookable ? item.priceLabel(filter):"Unavailable").font(.subheadline.weight(.medium)).foregroundStyle(Color.hafi)
-                            }
-                            Spacer()
-                            Image(systemName:"chevron.right").foregroundStyle(.tertiary)
-                        }.padding(.vertical,5).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+            if matches.isEmpty {
+                Button("Reset search") {
+                    query = ""
+                    near = nil
+                    filter = RateFilter()
                 }
+            }
+            ForEach(matches) { match in
+                let item = match.item
+                Button {
+                    viewing = match
+                } label: {
+                    HStack(spacing: 13) {
+                        Image(systemName: item.service ? "wrench.and.screwdriver.fill" : "shippingbox.fill")
+                            .frame(width: 40, height: 40).background(Color.hafi.opacity(0.12), in: Circle())
+                            .foregroundStyle(Color.hafi)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.name).font(.headline)
+                            Text(
+                                match.quote.shop + " · " + market.reputation(match.seller) + " · " + match.distanceLabel
+                            )
+                            .font(.caption).foregroundStyle(.secondary)
+                            Text(item.priceLabel(filter)).font(.subheadline.weight(.medium)).foregroundStyle(Color.hafi)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                    }.padding(.vertical, 5).contentShape(Rectangle())
+                }.buttonStyle(.plain)
             }
         }
     }
@@ -175,7 +227,12 @@ struct ListingEditor:View {
     let tax:(String?)->Int
     let shops:[WalletService.Shop]
     let busy:[Range<Int>]
+    var language = 0
     let onSave:(Listing)->Bool
+    @StateObject private var capture = AskCapture()
+    // Unsaved suggestions from the seller's offer. Saving them needs one explicit confirmation.
+    @State private var offer = ListingDraft()
+    @State private var confirming = false
     @State private var price=""
     @State private var rate=""
     @State private var discount=""
@@ -185,6 +242,39 @@ struct ListingEditor:View {
     var body:some View {
         NavigationStack {
             Form {
+                Section {
+                    HStack(alignment: .top) {
+                        TextField("Describe what you sell", text: $offer.text, axis: .vertical).lineLimit(1...4)
+                            .accessibilityIdentifier("listingOffer")
+                        Button {
+                            capture.dictate(language) { offer.text = $0 }
+                        } label: {
+                            Image(systemName: capture.listening ? "stop.fill" : "mic.fill").foregroundStyle(.white)
+                                .frame(width: 34, height: 34)
+                                .background(capture.listening ? Color.red : Color.hafi, in: Circle())
+                        }.buttonStyle(.borderless).accessibilityLabel(
+                            capture.listening ? "Stop recording" : "Voice input")
+                    }
+                    if !capture.message.isEmpty {
+                        Text(capture.message).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if !offer.question.isEmpty {
+                        Text(offer.question).font(.footnote.bold()).foregroundStyle(Color.hafi)
+                            .accessibilityIdentifier("listingQuestion")
+                    }
+                    if !offer.conflict.isEmpty {
+                        Text(offer.conflict).font(.footnote).foregroundStyle(.orange)
+                    }
+                    if offer.needsReview {
+                        let fields = ["Name", "Price", "Unit", "Stock", "Type"].filter { offer.suggested.contains($0) }
+                        Text("AI suggested · " + fields.joined(separator: ", ").lowercased() + ". Check before saving.")
+                            .font(.caption).foregroundStyle(Color.hafi)
+                    }
+                } header: {
+                    Text("Describe what you sell")
+                } footer: {
+                    Text("Say or type the item, price and stock, such as “Mangoes, 500 each, 40 in stock”.")
+                }
                 Section("Details") {
                     Picker("Type",selection:$listing.service){Text("Service").tag(true);Text("Goods").tag(false)}.pickerStyle(.segmented)
                     if shops.count>1 {
@@ -204,8 +294,16 @@ struct ListingEditor:View {
                 }
                 if listing.service {DurationEditor(item:$listing,defaultRate:Listing.parseRate(rate) ?? 0,editing:$editingRate)}
                 if !listing.timed {Section {
-                    HStack {Text("Price · BIF");Spacer();TextField("Price",text:$price).multilineTextAlignment(.trailing).keyboardType(.numberPad)}
-                    TextField("Unit (e.g. hour, bag)",text:Binding(get:{listing.unit ?? ""},set:{listing.unit=$0}))
+                        HStack {
+                            Text("Price · BIF")
+                            Spacer()
+                            TextField("Price", text: $price).multilineTextAlignment(.trailing).keyboardType(.numberPad)
+                                .accessibilityIdentifier("listingPrice")
+                        }
+                        TextField(
+                            "Unit (e.g. hour, bag)",
+                            text: Binding(get: { listing.unit ?? "" }, set: { listing.unit = $0 })
+                        ).accessibilityIdentifier("listingUnit")
                     HStack {Text("Discount per unit · FBu");Spacer();TextField("Discount",text:$discount).multilineTextAlignment(.trailing).keyboardType(.numberPad)}
                     HStack {Text("Taxes · %");Spacer();TextField("Tax rate",text:$rate).multilineTextAlignment(.trailing).keyboardType(.decimalPad)}
                     if let p=Int(price),(0...999999999).contains(p),let tax=Listing.parseRate(rate){
@@ -214,30 +312,90 @@ struct ListingEditor:View {
                     }
                 } header:{Text("Pricing")} footer:{Text("Enter the price before tax and a rate from 0 to 100%.")}}
                 Section {
-                    if !listing.service {TextField("Units in stock",text:$inventory).keyboardType(.numberPad)}
+                    if !listing.service {
+                        TextField("Units in stock", text: $inventory).keyboardType(.numberPad).accessibilityIdentifier(
+                            "listingStock")
+                    }
                     Toggle("Available",isOn:$listing.available)
                     Toggle("Listing enabled",isOn:$listing.enabled)
                 } footer:{Text("Disabled listings are hidden. Unavailable items remain visible.")}
                 DisclosureGroup("Working calendar"){WorkCalendar(provider:provider,busy:busy)}
-            }.scrollDismissesKeyboard(.interactively).alert("Check this listing",isPresented:$invalid){Button("OK",role:.cancel){}} message:{Text("Check required fields, pricing and stock. Keep the listing type and reserved units for open orders.")}
+            }.scrollDismissesKeyboard(.interactively).alert("Check this listing", isPresented: $invalid) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(
+                    offer.problem
+                        ?? "Check required fields, pricing and stock. Keep the listing type and reserved units for open orders."
+                )
+            }
+            .onChange(of: offer.text) { fill() }
+            .onChange(of: listing.photo) { fill() }
+            .onChange(of: [listing.name, price, listing.unit ?? "", inventory]) {
+                offer.observe(listing, price: price, stock: inventory)
+            }
+            .onChange(of: listing.service) { offer.observe(listing, price: price, stock: inventory) }
+            .onDisappear { capture.cancel() }
             .sheet(item:$editingRate){draft in RateEditor(listing:$listing,draft:draft)}
             .navigationTitle("Listing").navigationBarTitleDisplayMode(.inline)
-            .onAppear{inventory=String(listing.remaining);price=String(listing.price);discount=String(listing.discount ?? 0);rate=listing.name.isEmpty && provider.billing.qualified ? String(Double(tax(listing.walletShop))/100):listing.percent}
+            .onAppear {
+                inventory = listing.stockField
+                price = String(listing.price)
+                discount = String(listing.discount ?? 0)
+                rate =
+                    listing.name.isEmpty && provider.billing.qualified
+                    ? String(Double(tax(listing.walletShop)) / 100) : listing.percent
+                offer = ListingDraft(listing, price: price, stock: inventory)
+            }
             .onChange(of:listing.walletShop){_,key in if listing.name.isEmpty {rate=String(Double(tax(key))/100)}}
             .toolbar {
                 ToolbarItem(placement:.cancellationAction){Button("Cancel"){dismiss()}}
-                ToolbarItem(placement:.confirmationAction){Button("Save"){
-                    listing.discount=discount.isEmpty ? 0:(Int(discount) ?? -1)
-                    if !listing.service {
-                        guard let count=Int(inventory),(0...999999999).contains(count) else{invalid=true;return}
-                        listing.stock=count
+                ToolbarItem(placement: .confirmationAction) { Button("Save") { commit(confirmed: false) } }
+                // Number pads have no return key. Done closes any editor keyboard.
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") {
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                     }
-                    listing.price=Int(price) ?? -1; listing.rate=Listing.parseRate(rate) ?? -1
-                    listing.syncBasePrice()
-                    if listing.valid && onSave(listing) {dismiss()}else{invalid=true}
-                }}
+                }
             }
         }
+        .alert("Check AI suggestions", isPresented: $confirming) {
+            Button("Save listing") { commit(confirmed: true) }
+            Button("Keep editing", role: .cancel) {}
+        } message: {
+            Text(offer.summary)
+        }
+    }
+
+    // Reads the editor fields so corrections count, then fills only what the seller hasn't set.
+    private func fill() {
+        AIService.prefill(&offer, listing: &listing, price: &price, stock: &inventory)
+    }
+
+    private func commit(confirmed: Bool) {
+        offer.observe(listing, price: price, stock: inventory)
+        listing.discount = discount.isEmpty ? 0 : (Int(discount) ?? -1)
+        if !listing.service {
+            guard let count = Int(inventory), (0...999_999_999).contains(count) else {
+                invalid = true
+                return
+            }
+            listing.stock = count
+        }
+        listing.price = Int(price) ?? -1
+        listing.rate = Listing.parseRate(rate) ?? -1
+        listing.syncBasePrice()
+        guard listing.valid else {
+            invalid = true
+            return
+        }
+        // AI suggestions are saved only after the seller confirms the summary.
+        if !confirmed && offer.needsReview {
+            confirming = true
+            return
+        }
+        if onSave(listing) { dismiss() } else { invalid = true }
     }
 }
 struct ListingDetail:View {
@@ -272,7 +430,7 @@ struct ListingDetail:View {
             }
         }.navigationTitle(item.kind).navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge:.bottom) {
-            let available=item.bookable && (item.service ? !shop.days.isEmpty:item.remaining>0)
+                let available = MatchingService.available(market, seller: seller, item: item, quantity: 1)
             if seller==market.current {Text("Your listing · Edit in Shop owner").padding()} else {
                 PrimaryAction(title:available ? (item.service ? "Book a slot":"Add to cart"):"Unavailable",icon:item.service ? "calendar":"cart"){
                     var flow=OrderFlow()
@@ -287,14 +445,57 @@ struct ListingDetail:View {
     }
 }
 
+// The signed-in owner's listing editor, opened from Shop and from stock notices.
+struct OwnerListingEditor: View {
+    @Binding var market: Market
+    let listing: Listing
+    var body: some View {
+        ListingEditor(
+            listing: listing, provider: market.shop,
+            tax: { ShopService.get(market, market.current, $0 ?? WalletService.primary).tax },
+            shops: WalletService.shops(market), busy: market.blockedHours(market.current),
+            language: market.desk.draft.language,
+            onSave: {
+                guard market.canSave($0) else { return false }
+                market.save($0)
+                return true
+            })
+    }
+}
+
 struct Alerts:View {
     @State private var order:OrderRoute?
+    @State private var editing: Listing?
     @Binding var market:Market
     var body:some View {
         List {
             Toggle("In-app notifications",isOn:$market.me.notifications)
             if market.me.notifications {
                 Button("Enable device notifications"){DeviceAlerts.enable()}
+                let stock = NotificationService.inbox(market).filter { $0.kind != nil }
+                if !stock.isEmpty {
+                    Section("Stock") {
+                        ForEach(stock) { n in
+                            if let item = market.notifiedListing(n.id) {
+                                Button {
+                                    editing = item
+                                } label: {
+                                    VStack(alignment: .leading) {
+                                        Text(n.message)
+                                        Text(n.detail).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }.accessibilityIdentifier("noticeStock")
+                                // One confirm action per open reminder, under its newest notice.
+                                if n.kind == .stockCheck, market.stockCheckDue(item.id),
+                                    stock.first(where: { $0.kind == .stockCheck && $0.listing == item.id })?.id == n.id
+                                {
+                                    Button("Still in stock") { OrderService.confirmStock(&market, listing: item.id) }
+                                        .accessibilityIdentifier("confirmStock")
+                                }
+                            }
+                        }
+                    }
+                }
                 Section("Order updates"){
                     ForEach(NotificationService.inbox(market)){n in
                         if let linked=market.notifiedOrder(n.id) {
@@ -321,6 +522,7 @@ struct Alerts:View {
                 }
             }
         }.marketList($market).navigationTitle("Notifications").sheet(item:$order){OrderSheet(market:$market,flow:$0.flow)}
+        .sheet(item: $editing) { OwnerListingEditor(market: $market, listing: $0) }
     }
 }
 
@@ -414,6 +616,9 @@ struct ReceiptView:View {
             } header:{Text("Purchase · "+String(record.id.prefix(12)))}
             if market.eligible(record){
                 NavigationLink {RatingForm(market:$market,order:record)} label:{Label(record.review==nil ? "Rate purchase":"Edit rating",systemImage:"star")}
+            }
+            if let status = market.ratingStatus(record) {
+                Text(status).font(.footnote).foregroundStyle(.secondary)
             }
             if market.members.indices.contains(record.seller) {
                 NavigationLink("Shop reviews"){ShopReviews(market:$market,seller:record.seller)}
