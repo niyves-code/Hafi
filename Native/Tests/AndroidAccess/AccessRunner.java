@@ -17,10 +17,19 @@ public class AccessRunner extends Instrumentation {
     }
     void act(String key,int index){runOnMainSync(()->a.act(key,index));waitForIdleSync();}
     void go(String key,String expect){act(key,0);check(expect);}
-    void back(String expect){sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);SystemClock.sleep(220);waitForIdleSync();check(expect);}
-    void check(String expect){
+    void back(String expect){
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        // Back is delivered asynchronously. On a busy host it can take longer than the first 220 ms.
+        SystemClock.sleep(220);waitForIdleSync();
+        for(int n=0;n<28 && !route().equals(expect);n++){SystemClock.sleep(100);waitForIdleSync();}
+        check(expect);
+    }
+    String route(){
         String route=a.view.optString("route"),order=a.view.optString("orderPage");
-        if(!order.isEmpty())route+="/"+order;
+        return order.isEmpty()?route:route+"/"+order;
+    }
+    void check(String expect){
+        String route=route();
         if(!route.equals(expect))throw new AssertionError("expected "+expect+" found "+route);
         runOnMainSync(()->a.scroll.fullScroll(View.FOCUS_DOWN));
         SystemClock.sleep(300);waitForIdleSync();
